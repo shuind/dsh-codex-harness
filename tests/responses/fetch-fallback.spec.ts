@@ -256,4 +256,53 @@ describe('Codex Responses fetch fallback and capability cache', () => {
       globalThis.fetch = originalFetch
     }
   })
+
+  it('forwards Request instances with bodies cleanly on all passthrough branches without disturbing the body', async () => {
+    const originalFetch = globalThis.fetch
+    const seen: Array<{ url: string; body: string }> = []
+    globalThis.fetch = async (input, init) => {
+      const req = input instanceof Request && init === undefined ? input : new Request(input, init)
+      seen.push({ url: req.url, body: await req.text() })
+      return Response.json({ ok: true })
+    }
+    const dispose = installHostedWebSearch()
+    try {
+      await (async function* () {
+        yield* hostedWebSearchStream(async function* () {
+          // 1) Non-/responses POST using a Request instance with a body.
+          const otherReq = new Request('https://relay.example/v1/embeddings', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ input: 'hello' }),
+          })
+          await globalThis.fetch(otherReq)
+
+          // 2) Plain /responses POST requiring no wire rewrite using a Request instance with a body.
+          const plainResponsesReq = new Request('https://relay.example/v1/responses', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ model: 'gpt-5.4', input: 'no rewrite needed' }),
+          })
+          await globalThis.fetch(plainResponsesReq)
+
+          // 3) Unparseable /responses POST body hitting the catch passthrough branch.
+          const rawResponsesReq = new Request('https://relay.example/v1/responses', {
+            method: 'POST',
+            headers: { 'content-type': 'text/plain' },
+            body: 'not-json-body',
+          })
+          await globalThis.fetch(rawResponsesReq)
+        })
+      })().next()
+    } finally {
+      dispose()
+      globalThis.fetch = originalFetch
+    }
+
+    expect(seen).toEqual([
+      { url: 'https://relay.example/v1/embeddings', body: '{"input":"hello"}' },
+      { url: 'https://relay.example/v1/responses', body: '{"model":"gpt-5.4","input":"no rewrite needed"}' },
+      { url: 'https://relay.example/v1/responses', body: 'not-json-body' },
+    ])
+  })
 })

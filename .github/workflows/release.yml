@@ -53,17 +53,46 @@ jobs:
       - name: Resolve version & validate tag
         id: meta
         shell: bash
+        env:
+          INPUT_DIST_TAG: ${{ inputs.dist_tag }}
         run: |
+          set -euo pipefail
           VERSION="$(node -p "require('./package.json').version")"
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Error: invalid package.json version (${VERSION})" >&2
+            exit 1
+          fi
           TAG="v${VERSION}"
           if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" != "${TAG}" ]]; then
             echo "Error: git tag (${GITHUB_REF_NAME}) does not match package.json version (${VERSION})" >&2
             exit 1
           fi
-          DIST_TAG="${{ inputs.dist_tag || 'latest' }}"
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "dist_tag=${DIST_TAG}" >> "$GITHUB_OUTPUT"
+
+          # Refuse to release a version whose existing remote tag points to a different commit.
+          TAG_SHA="$(git ls-remote origin "refs/tags/${TAG}^{}" | awk '{print $1}')"
+          if [[ -z "${TAG_SHA}" ]]; then
+            TAG_SHA="$(git ls-remote origin "refs/tags/${TAG}" | awk '{print $1}')"
+          fi
+          if [[ -n "${TAG_SHA}" && "${TAG_SHA}" != "${GITHUB_SHA}" ]]; then
+            echo "Error: remote tag ${TAG} points to ${TAG_SHA}, refusing to release from commit ${GITHUB_SHA}" >&2
+            exit 1
+          fi
+
+          DIST_TAG="${INPUT_DIST_TAG:-latest}"
+          if [[ ! "${DIST_TAG}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; then
+            echo "Error: invalid npm dist-tag (${DIST_TAG})" >&2
+            exit 1
+          fi
+          if [[ "${DIST_TAG}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Error: npm dist-tag must not be a semver version (${DIST_TAG})" >&2
+            exit 1
+          fi
+
+          {
+            echo "version=${VERSION}"
+            echo "tag=${TAG}"
+            echo "dist_tag=${DIST_TAG}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Typecheck, test, build, and pack check
         run: |
@@ -75,21 +104,96 @@ jobs:
       - name: Pack release tarball
         id: pack
         shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          corepack pnpm pack
-          TGZ="shuind-dsh-codex-harness-${{ steps.meta.outputs.version }}.tgz"
-          test -f "$TGZ"
-          echo "tgz=${TGZ}" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          mkdir -p /tmp/release-pack
+          corepack pnpm pack --pack-destination /tmp/release-pack
+          TGZ_NAME="shuind-dsh-codex-harness-${VERSION}.tgz"
+          TGZ="/tmp/release-pack/${TGZ_NAME}"
+          test -f "${TGZ}"
+          {
+            echo "tgz=${TGZ}"
+            echo "tgz_name=${TGZ_NAME}"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Publish to npm
+      - name: Publish to npm or verify published archive
+        id: npm_publish
         shell: bash
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          PKG_NAME: '@shuind/dsh-codex-harness'
+          VERSION: ${{ steps.meta.outputs.version }}
+          DIST_TAG: ${{ steps.meta.outputs.dist_tag }}
+          TGZ: ${{ steps.pack.outputs.tgz }}
+          TGZ_NAME: ${{ steps.pack.outputs.tgz_name }}
         run: |
-          VERSION="${{ steps.meta.outputs.version }}"
-          DIST_TAG="${{ steps.meta.outputs.dist_tag }}"
-          if npm view "@shuind/dsh-codex-harness@${VERSION}" version --registry https://registry.npmjs.org/ >/dev/null 2>&1; then
-            echo "@shuind/dsh-codex-harness@${VERSION} is already published on npm; skipping npm publish."
+          set -euo pipefail
+          if npm view "${PKG_NAME}@${VERSION}" version --registry https://registry.npmjs.org/ >/dev/null 2>&1; then
+            echo "${PKG_NAME}@${VERSION} is already published on npm; verifying archive digest and contents..."
+            DIST_JSON="$(npm view "${PKG_NAME}@${VERSION}" dist --json --registry https://registry.npmjs.org/)"
+            CANONICAL_TGZ="/tmp/release-pack/npm-${TGZ_NAME}"
+            node -e '
+              const crypto = require("node:crypto");
+              const fs = require("node:fs");
+              const path = require("node:path");
+              const { execFileSync } = require("node:child_process");
+              const dist = JSON.parse(process.argv[1]);
+              const localTgz = process.argv[2];
+              const canonicalTgz = process.argv[3];
+              (async () => {
+                if (!dist?.tarball || (!dist?.integrity && !dist?.shasum)) {
+                  throw new Error("npm dist metadata missing tarball URL or digest");
+                }
+                const res = await fetch(dist.tarball);
+                if (!res.ok) throw new Error(`failed to fetch published npm tarball (${res.status})`);
+                const buf = Buffer.from(await res.arrayBuffer());
+                if (dist.integrity) {
+                  const sep = String(dist.integrity).indexOf("-");
+                  const algo = String(dist.integrity).slice(0, sep);
+                  const expected = String(dist.integrity).slice(sep + 1);
+                  const actual = crypto.createHash(algo).update(buf).digest("base64");
+                  if (actual !== expected) throw new Error(`npm tarball integrity mismatch: ${actual} !== ${expected}`);
+                }
+                if (dist.shasum) {
+                  const actualSha1 = crypto.createHash("sha1").update(buf).digest("hex");
+                  if (actualSha1 !== dist.shasum) throw new Error(`npm tarball shasum mismatch: ${actualSha1} !== ${dist.shasum}`);
+                }
+                fs.writeFileSync(canonicalTgz, buf);
+
+                const hashTree = (tgzPath, label) => {
+                  const dir = fs.mkdtempSync(`/tmp/verify-${label}-`);
+                  execFileSync("tar", ["-xzf", tgzPath, "-C", dir]);
+                  const entries = new Map();
+                  const walk = (cur) => {
+                    for (const name of fs.readdirSync(cur).sort()) {
+                      const full = path.join(cur, name);
+                      const rel = path.relative(dir, full);
+                      const stat = fs.lstatSync(full);
+                      if (stat.isDirectory()) walk(full);
+                      else entries.set(rel, crypto.createHash("sha256").update(fs.readFileSync(full)).digest("hex"));
+                    }
+                  };
+                  walk(dir);
+                  fs.rmSync(dir, { recursive: true, force: true });
+                  return entries;
+                };
+                const localFiles = hashTree(localTgz, "local");
+                const npmFiles = hashTree(canonicalTgz, "npm");
+                if (localFiles.size !== npmFiles.size) {
+                  throw new Error(`tarball file count mismatch: local=${localFiles.size} npm=${npmFiles.size}`);
+                }
+                for (const [rel, hash] of npmFiles) {
+                  if (localFiles.get(rel) !== hash) {
+                    throw new Error(`tarball content mismatch for ${rel}; refusing to continue release`);
+                  }
+                }
+                console.log(`Verified ${npmFiles.size} files match published npm archive.`);
+              })().catch((err) => { console.error(err); process.exit(1); });
+            ' "${DIST_JSON}" "${TGZ}" "${CANONICAL_TGZ}"
+            cp -f "${CANONICAL_TGZ}" "${TGZ}"
+            echo "already_published=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [[ -n "${NPM_TOKEN}" ]]; then
@@ -99,16 +203,64 @@ jobs:
             # Uses npm Trusted Publishing (OIDC) without storing a long-lived token.
             npm publish --provenance --access public --tag "${DIST_TAG}" --registry https://registry.npmjs.org/
           fi
+          echo "already_published=false" >> "$GITHUB_OUTPUT"
 
-      - name: Create or update GitHub Release
+      - name: Create or verify GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          TGZ: ${{ steps.pack.outputs.tgz }}
+          TGZ_NAME: ${{ steps.pack.outputs.tgz_name }}
         run: |
-          TAG="${{ steps.meta.outputs.tag }}"
-          TGZ="${{ steps.pack.outputs.tgz }}"
+          set -euo pipefail
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" "${TGZ}" --clobber
+            ASSETS_JSON="$(gh release view "${TAG}" --json assets)"
+            HAS_ASSET="$(node -e '
+              const data = JSON.parse(process.argv[1]);
+              const target = process.argv[2];
+              console.log(Array.isArray(data.assets) && data.assets.some(a => a.name === target) ? "yes" : "no");
+            ' "${ASSETS_JSON}" "${TGZ_NAME}")"
+            if [[ "${HAS_ASSET}" == "yes" ]]; then
+              EXISTING_TGZ="/tmp/release-pack/existing-${TGZ_NAME}"
+              gh release download "${TAG}" --pattern "${TGZ_NAME}" --output "${EXISTING_TGZ}"
+              node -e '
+                const crypto = require("node:crypto");
+                const fs = require("node:fs");
+                const path = require("node:path");
+                const { execFileSync } = require("node:child_process");
+                const hashTree = (tgzPath, label) => {
+                  const dir = fs.mkdtempSync(`/tmp/verify-${label}-`);
+                  execFileSync("tar", ["-xzf", tgzPath, "-C", dir]);
+                  const entries = new Map();
+                  const walk = (cur) => {
+                    for (const name of fs.readdirSync(cur).sort()) {
+                      const full = path.join(cur, name);
+                      const rel = path.relative(dir, full);
+                      const stat = fs.lstatSync(full);
+                      if (stat.isDirectory()) walk(full);
+                      else entries.set(rel, crypto.createHash("sha256").update(fs.readFileSync(full)).digest("hex"));
+                    }
+                  };
+                  walk(dir);
+                  fs.rmSync(dir, { recursive: true, force: true });
+                  return entries;
+                };
+                const existingFiles = hashTree(process.argv[1], "existing");
+                const expectedFiles = hashTree(process.argv[2], "expected");
+                if (existingFiles.size !== expectedFiles.size) {
+                  throw new Error(`existing release asset file count mismatch: existing=${existingFiles.size} expected=${expectedFiles.size}`);
+                }
+                for (const [rel, hash] of expectedFiles) {
+                  if (existingFiles.get(rel) !== hash) {
+                    throw new Error(`existing release asset content mismatch for ${rel}; refusing to overwrite`);
+                  }
+                }
+                console.log(`Release asset ${process.argv[3]} already exists and matches verified contents; skipping upload.`);
+              ' "${EXISTING_TGZ}" "${TGZ}" "${TGZ_NAME}"
+              exit 0
+            fi
+            gh release upload "${TAG}" "${TGZ}"
           else
-            gh release create "${TAG}" "${TGZ}" --title "${TAG}" --generate-notes
+            gh release create "${TAG}" "${TGZ}" --target "${GITHUB_SHA}" --title "${TAG}" --generate-notes
           fi

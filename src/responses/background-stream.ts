@@ -17,6 +17,7 @@ import {
   cancelledFailureEvent,
   ENCODER,
   encodeSseEvent,
+  isKeepaliveSseFrame,
   isOfficialOpenAiResponsesUrl,
   isRetryableStatus,
   isSseContentType,
@@ -91,6 +92,7 @@ export function wrapResilientBackgroundSseResponse(
 
   let responseId: string | undefined
   let lastSequenceNumber: number | undefined
+  let realEventCount = 0
   const openedOutputIndices = new Set<number>()
   const completedOutputIndices = new Set<number>()
   let openReasoningOutputIndex: number | undefined
@@ -173,6 +175,10 @@ export function wrapResilientBackgroundSseResponse(
       const processFrame = (rawFrame: string, deduplicate: boolean): void => {
         if (closed || rawFrame.trim().length === 0) return
         const event = parseSseEventJson(rawFrame)
+        if (isKeepaliveSseFrame(rawFrame, event)) {
+          safeEnqueue(KEEPALIVE_WIRE_CHUNK)
+          return
+        }
         if (event === undefined) {
           safeEnqueue(ENCODER.encode(`${rawFrame}\n\n`))
           return
@@ -183,6 +189,7 @@ export function wrapResilientBackgroundSseResponse(
         if (seq !== undefined) {
           lastSequenceNumber = lastSequenceNumber === undefined ? seq : Math.max(lastSequenceNumber, seq)
         }
+        realEventCount += 1
 
         const responseObj = asObject(event.response)
         if (typeof responseObj?.id === 'string' && responseObj.id.length > 0) responseId = responseObj.id
@@ -321,13 +328,27 @@ export function wrapResilientBackgroundSseResponse(
             usePolling = true
             continue
           }
-          transientErrors = 0
+          const seqBefore = lastSequenceNumber
+          const eventsBefore = realEventCount
+          let streamError: unknown
           try {
             await pumpSseBody(resumeResponse.body, true)
           } catch (error) {
-            if (signal.aborted || ++transientErrors > maxTransientErrors) throw error
-            await sleepWithSignal(backoffDelay(transientErrors), signal)
+            if (signal.aborted) throw error
+            streamError = error
           }
+          if (sawTerminal || closed || signal.aborted) return
+          const progressed = lastSequenceNumber !== seqBefore || realEventCount > eventsBefore
+          if (progressed) {
+            transientErrors = 0
+            if (streamError !== undefined) await sleepWithSignal(backoffDelay(1), signal)
+            continue
+          }
+          if (++transientErrors > maxTransientErrors) {
+            usePolling = true
+            continue
+          }
+          await sleepWithSignal(backoffDelay(transientErrors), signal)
         }
       }
 

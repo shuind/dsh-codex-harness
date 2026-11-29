@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.4 (2026-11-29)
+
+- **API Pro 后台流续传与心跳健壮性修复**：
+  - 服务端 `keepalive` 心跳帧（包括带高连接序号的 JSON 心跳及无 `data` / 空 `data` 的 `event: keepalive` 帧）统一转为 SSE 注释 `: keepalive\n\n` 透传，不再推进 `starting_after` 游标、不触发重连误去重、也不再导致 OpenAI SDK 抛出 `SyntaxError`。
+  - 修复续传收到 HTTP 200 即清零失败计数的问题：仅在游标前进或收到新真实事件后清零；连续无进展时按指数退避并在达到上限后自动切换 `GET /responses/{id}` 轮询，防止无限重连。
+- **Responses 请求透传修复**：
+  - `fetch-transport` 先从 `input` 读取 URL，非 `/responses` 请求不构造 `new Request` 直接透传；进入 `/responses` 后的所有无需改写/异常回退透传分支统一发送已构造的 `request`，避免传入带请求体的 `Request` 对象时触发 `TypeError`。
+- **发布工作流加固**：
+  - `.github/workflows/release.yml` 改为通过 `env:` 传入并校验 `dist_tag`，校验远端 tag 提交一致与已发布 npm 归档摘要/内容一致，避免重复触发覆盖已发布的 GitHub Release 附件。
+
 ## 0.3.3 (2026-11-29)
 
 - **OpenAI 官 key API Pro 模式**：

@@ -9,21 +9,30 @@ import {
   wrapResilientBackgroundSseResponse,
 } from '../../src/responses/background-stream.ts'
 
-function resolvePiAiResponsesShared(): string {
-  const requireFromHere = createRequire(import.meta.url)
-  let current = dirname(requireFromHere.resolve('@deepseek-ai/dsh-llm-pi-ai'))
+function resolveFromAnchor(anchorPath: string, relativePath: string): string {
+  let current = anchorPath
   for (let depth = 0; depth < 8; depth += 1) {
-    const candidate = join(current, 'node_modules/@earendil-works/pi-ai/dist/api/openai-responses-shared.js')
+    const candidate = join(current, relativePath)
     if (existsSync(candidate)) return candidate
     const parent = dirname(current)
     if (parent === current) break
     current = parent
   }
-  throw new Error('Unable to locate @earendil-works/pi-ai/dist/api/openai-responses-shared.js')
+  throw new Error(`Unable to locate ${relativePath} from ${anchorPath}`)
 }
 
+const requireFromHere = createRequire(import.meta.url)
+const piAiResponsesSharedPath = resolveFromAnchor(
+  dirname(requireFromHere.resolve('@deepseek-ai/dsh-llm-pi-ai')),
+  'node_modules/@earendil-works/pi-ai/dist/api/openai-responses-shared.js',
+)
+const openAiStreamingPath = resolveFromAnchor(
+  dirname(piAiResponsesSharedPath),
+  'node_modules/openai/core/streaming.mjs',
+)
+
 const { processResponsesStream } = await import(
-  /* @vite-ignore */ pathToFileURL(resolvePiAiResponsesShared()).href
+  /* @vite-ignore */ pathToFileURL(piAiResponsesSharedPath).href
 ) as {
   processResponsesStream: (
     openaiStream: AsyncIterable<Record<string, unknown>>,
@@ -31,6 +40,14 @@ const { processResponsesStream } = await import(
     stream: { push(event: unknown): void },
     model: Record<string, any>,
   ) => Promise<void>
+}
+
+const { Stream: OpenAiStream } = await import(
+  /* @vite-ignore */ pathToFileURL(openAiStreamingPath).href
+) as {
+  Stream: {
+    fromSSEResponse: (response: Response, controller: AbortController) => AsyncIterable<Record<string, unknown>>
+  }
 }
 
 const ENCODER = new TextEncoder()
@@ -238,6 +255,245 @@ describe('OpenAI Responses resilient background streaming transport', () => {
     expect(output.stopReason).toBe('stop')
     expect(output.content).toEqual([expect.objectContaining({ type: 'text', text: 'Hello world!' })])
     expect(output.usage.totalTokens).toBe(14)
+  })
+
+  it('ignores high-sequence keepalive events when tracking starting_after and deduplicating resumed frames', async () => {
+    const resumeUrls: string[] = []
+    let initialPull = 0
+    const initialBody = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        initialPull += 1
+        if (initialPull === 1) {
+          controller.enqueue(sseFrame('response.created', {
+            sequence_number: 1,
+            response: { id: 'resp_keepalive_1', status: 'in_progress' },
+          }))
+          controller.enqueue(sseFrame('response.output_item.added', {
+            sequence_number: 2,
+            output_index: 0,
+            item: { type: 'message', id: 'msg_ka', role: 'assistant', status: 'in_progress', content: [] },
+          }))
+          controller.enqueue(sseFrame('response.output_text.delta', {
+            sequence_number: 3,
+            output_index: 0,
+            delta: 'Hello ',
+          }))
+          // Server connection-level keepalive with sequence_number higher than the last real event (3),
+          // plus empty-data keepalive frames that would make OpenAI SDK throw SyntaxError if forwarded raw.
+          controller.enqueue(ENCODER.encode('event: keepalive\n\n'))
+          controller.enqueue(ENCODER.encode('event: keepalive\ndata: \n\n'))
+          controller.enqueue(sseFrame('keepalive', { sequence_number: 10 }))
+          return
+        }
+        controller.error(new TypeError('network reset after keepalive'))
+      },
+    })
+
+    let resumeAttempt = 0
+    const fakeFetch: typeof fetch = async (input, init) => {
+      const req = new Request(input, init)
+      resumeUrls.push(req.url)
+      resumeAttempt += 1
+      if (resumeAttempt === 1) {
+        let resumedPull = 0
+        const firstResumedBody = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            resumedPull += 1
+            if (resumedPull === 1) {
+              // Overlapping real event (seq 3) must be deduplicated.
+              controller.enqueue(sseFrame('response.output_text.delta', {
+                sequence_number: 3,
+                output_index: 0,
+                delta: 'Hello ',
+              }))
+              // High-sequence keepalive on the resumed connection must NOT advance lastSequenceNumber
+              // (otherwise seq 4 below would be dropped as duplicate and the next resume would skip).
+              controller.enqueue(sseFrame('keepalive', { sequence_number: 20 }))
+              controller.enqueue(sseFrame('response.output_text.delta', {
+                sequence_number: 4,
+                output_index: 0,
+                delta: 'world',
+              }))
+              // Header-only keepalive event frame (without JSON type) must also be ignored for cursor tracking.
+              controller.enqueue(ENCODER.encode('event: keepalive\ndata: {"sequence_number":25}\n\n'))
+              return
+            }
+            controller.error(new TypeError('second disconnect after resumed keepalive'))
+          },
+        })
+        return new Response(firstResumedBody, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      }
+
+      const secondResumedBody = new ReadableStream<Uint8Array>({
+        start(controller) {
+          // Overlapping real event (seq 4) must be deduplicated.
+          controller.enqueue(sseFrame('response.output_text.delta', {
+            sequence_number: 4,
+            output_index: 0,
+            delta: 'world',
+          }))
+          controller.enqueue(sseFrame('response.output_text.delta', {
+            sequence_number: 5,
+            output_index: 0,
+            delta: '!',
+          }))
+          controller.enqueue(sseFrame('response.output_item.done', {
+            sequence_number: 6,
+            output_index: 0,
+            item: {
+              type: 'message',
+              id: 'msg_ka',
+              role: 'assistant',
+              status: 'completed',
+              content: [{ type: 'output_text', text: 'Hello world!', annotations: [] }],
+            },
+          }))
+          controller.enqueue(sseFrame('response.completed', {
+            sequence_number: 7,
+            response: {
+              id: 'resp_keepalive_1',
+              status: 'completed',
+              output: [{
+                type: 'message',
+                id: 'msg_ka',
+                role: 'assistant',
+                status: 'completed',
+                content: [{ type: 'output_text', text: 'Hello world!', annotations: [] }],
+              }],
+            },
+          }))
+          controller.close()
+        },
+      })
+      return new Response(secondResumedBody, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }
+
+    const request = new Request('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      headers: { authorization: 'Bearer sk-test', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'gpt-6.2-sol', stream: true }),
+    })
+    const wrapped = wrapResilientBackgroundSseResponse(
+      new Response(initialBody, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+      request,
+      fakeFetch,
+      { reconnectBaseDelayMs: 5, pollIntervalMs: 5, wireKeepaliveIntervalMs: 5000, watchdogKeepaliveIntervalMs: 5000 },
+    )
+
+    const output = makePiOutput()
+    const pushed: any[] = []
+    await processResponsesStream(
+      OpenAiStream.fromSSEResponse(wrapped, new AbortController()),
+      output,
+      { push: (e: any) => pushed.push(e) },
+      TEST_MODEL,
+    )
+
+    expect(resumeUrls).toEqual([
+      'https://api.openai.com/v1/responses/resp_keepalive_1?stream=true&starting_after=3',
+      'https://api.openai.com/v1/responses/resp_keepalive_1?stream=true&starting_after=4',
+    ])
+    const textDeltas = pushed.filter(event => event.type === 'text_delta').map(event => event.delta)
+    expect(textDeltas).toEqual(['Hello ', 'world', '!'])
+    expect(output.stopReason).toBe('stop')
+    expect(output.content).toEqual([expect.objectContaining({ type: 'text', text: 'Hello world!' })])
+  })
+
+  it('bounds stalled HTTP 200 resumes with backoff and falls back to polling instead of looping forever', async () => {
+    const calls: string[] = []
+    const callTimestamps: number[] = []
+    const initialBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(sseFrame('response.created', {
+          sequence_number: 1,
+          response: { id: 'resp_stalled_1', status: 'in_progress' },
+        }))
+        controller.enqueue(sseFrame('response.output_item.added', {
+          sequence_number: 2,
+          output_index: 0,
+          item: { type: 'message', id: 'msg_stall', role: 'assistant', status: 'in_progress', content: [] },
+        }))
+        controller.enqueue(sseFrame('response.output_text.delta', {
+          sequence_number: 3,
+          output_index: 0,
+          delta: 'Part 1 ',
+        }))
+        controller.close() // Premature EOF before completion
+      },
+    })
+
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      calls.push(url)
+      callTimestamps.push(Date.now())
+      if (url.includes('stream=true')) {
+        // HTTP 200 SSE stream that makes zero cursor progress (only keepalive + duplicate seq=3) then ends immediately.
+        const emptyResume = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(ENCODER.encode('event: keepalive\n\n'))
+            controller.enqueue(sseFrame('response.output_text.delta', {
+              sequence_number: 3,
+              output_index: 0,
+              delta: 'Part 1 ',
+            }))
+            controller.close()
+          },
+        })
+        return new Response(emptyResume, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      }
+      return Response.json({
+        id: 'resp_stalled_1',
+        status: 'completed',
+        output: [{
+          type: 'message',
+          id: 'msg_stall',
+          role: 'assistant',
+          status: 'completed',
+          content: [{ type: 'output_text', text: 'Part 1 Part 2', annotations: [] }],
+        }],
+        usage: { input_tokens: 5, output_tokens: 4, total_tokens: 9 },
+      })
+    }
+
+    const request = new Request('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      headers: { authorization: 'Bearer sk-test' },
+      body: JSON.stringify({ model: 'gpt-6.2-sol', stream: true }),
+    })
+    const wrapped = wrapResilientBackgroundSseResponse(
+      new Response(initialBody, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+      request,
+      fakeFetch,
+      {
+        maxTransientErrors: 2,
+        reconnectBaseDelayMs: 15,
+        maxReconnectDelayMs: 60,
+        pollIntervalMs: 5,
+        wireKeepaliveIntervalMs: 5000,
+        watchdogKeepaliveIntervalMs: 5000,
+      },
+    )
+
+    const output = makePiOutput()
+    const pushed: any[] = []
+    await processResponsesStream(
+      OpenAiStream.fromSSEResponse(wrapped, new AbortController()),
+      output,
+      { push: (e: any) => pushed.push(e) },
+      TEST_MODEL,
+    )
+
+    // With maxTransientErrors=2: 3 stalled SSE resumes (1 initial + 2 backoff retries), then fallback to GET polling.
+    expect(calls).toEqual([
+      'https://api.openai.com/v1/responses/resp_stalled_1?stream=true&starting_after=3',
+      'https://api.openai.com/v1/responses/resp_stalled_1?stream=true&starting_after=3',
+      'https://api.openai.com/v1/responses/resp_stalled_1?stream=true&starting_after=3',
+      'https://api.openai.com/v1/responses/resp_stalled_1',
+    ])
+    // Backoff elapsed between stalled attempts instead of spinning immediately.
+    expect(callTimestamps[2]! - callTimestamps[0]!).toBeGreaterThanOrEqual(25)
+    expect(output.stopReason).toBe('stop')
+    expect(output.content).toEqual([expect.objectContaining({ type: 'text', text: 'Part 1 Part 2' })])
   })
 
   it('falls back to GET polling when the 5-minute stream window expires and synthesizes missing items for pi-ai', async () => {

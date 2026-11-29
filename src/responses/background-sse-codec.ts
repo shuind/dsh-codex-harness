@@ -107,6 +107,23 @@ export function parseSseEventJson(frame: string): JsonObject | undefined {
   }
 }
 
+export function parseSseEventName(frame: string): string | undefined {
+  for (const rawLine of frame.split(/\r?\n/)) {
+    if (rawLine.startsWith('event:')) {
+      const name = rawLine.slice(6).trim()
+      if (name.length > 0) return name
+    }
+  }
+  return undefined
+}
+
+export function isKeepaliveSseFrame(rawFrame: string, event?: JsonObject): boolean {
+  const type = typeof event?.type === 'string' ? event.type : ''
+  if (type === 'keepalive') return true
+  if (type !== '') return false
+  return parseSseEventName(rawFrame) === 'keepalive'
+}
+
 export function isSseContentType(headers: Headers): boolean {
   const contentType = headers.get('content-type')
   return contentType === null || contentType.toLowerCase().includes('text/event-stream')

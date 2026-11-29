@@ -134,22 +134,29 @@ async function parseResponsesBody(request: Request): Promise<JsonObject> {
   return JSON.parse(await request.clone().text()) as JsonObject
 }
 
+function requestUrlOf(input: RequestInfo | URL): string {
+  if (typeof input === 'string') return input
+  if (input instanceof URL) return input.toString()
+  return input.url
+}
+
 function jsonRequest(request: Request, body: JsonObject): Request {
   const headers = new Headers(request.headers)
   headers.delete('content-length')
   const serialized = JSON.stringify(body)
+  let encodedBody: BodyInit = serialized
   if (isZstdEncoded(headers)) {
     if (typeof zstdCompressSync === 'function') {
-      return new Request(request, {
-        body: new Uint8Array(zstdCompressSync(Buffer.from(serialized, 'utf8'))),
-        headers,
-      })
+      encodedBody = new Uint8Array(zstdCompressSync(Buffer.from(serialized, 'utf8')))
+    } else {
+      headers.delete('content-encoding')
     }
-    headers.delete('content-encoding')
   }
-  return new Request(request, {
-    body: serialized,
+  return new Request(request.url, {
+    method: request.method,
     headers,
+    body: encodedBody,
+    signal: request.signal,
   })
 }
 
@@ -164,8 +171,8 @@ function installGlobalHostedWebSearchPatch(): () => void {
   const patched: typeof fetch = async (input, init) => {
     const options = HOSTED_REQUESTS.getStore()
     if (options === undefined) return original(input, init)
+    if (!isResponsesRequest(requestUrlOf(input))) return original(input, init)
     const request = new Request(input, init)
-    if (!isResponsesRequest(request.url)) return original(input, init)
     const requestAndCapture = async (target: RequestInfo | URL, requestInit?: RequestInit): Promise<Response> =>
       captureCodexErrors(await original(target, requestInit))
 
@@ -173,10 +180,10 @@ function installGlobalHostedWebSearchPatch(): () => void {
     try {
       body = await parseResponsesBody(request)
     } catch {
-      return requestAndCapture(input, init)
+      return requestAndCapture(request)
     }
 
-    if (isNativeCompactionTriggerBody(body)) return requestAndCapture(input, init)
+    if (isNativeCompactionTriggerBody(body)) return requestAndCapture(request)
 
     const requestBody = applyRequestWireOptions(body, options)
     const useBackgroundStream = options.reasoningMode === 'pro'
@@ -208,7 +215,7 @@ function installGlobalHostedWebSearchPatch(): () => void {
 
     if (!usesHostedWebSearch && !usesCustomApplyPatch) {
       return baseBody === body
-        ? sendResponsesRequest(input, init)
+        ? sendResponsesRequest(request)
         : sendResponsesRequest(jsonRequest(request, baseBody))
     }
 
