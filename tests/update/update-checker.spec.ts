@@ -1,6 +1,4 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
 import {
   CODEX_HARNESS_GITHUB_LATEST_RELEASE_URL,
   CODEX_HARNESS_NPM_METADATA_URL,
@@ -11,7 +9,6 @@ import {
   parseHarnessVersion,
 } from '../../src/contracts/update.ts'
 import { checkForHarnessUpdate, readCurrentHarnessVersion } from '../../src/update/checker.ts'
-import { HarnessUpdateOverlay } from '../../src/client/index.tsx'
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -73,7 +70,7 @@ describe('Codex Harness update checker and store', () => {
     })
   })
 
-  it('validates update results, renders overlay only when update is available, and hides after dismissal', async () => {
+  it('validates update results and updates store snapshot for settings notices', async () => {
     expect(parseHarnessUpdateResult({
       status: 'update-available',
       currentVersion: '0.3.2',
@@ -88,15 +85,14 @@ describe('Codex Harness update checker and store', () => {
       releaseUrl: harnessReleaseUrl('0.3.3'),
     }), '0.3.2')
 
-    expect(renderToStaticMarkup(createElement(HarnessUpdateOverlay, { updater: store, t: (k: string) => k }))).toBe('')
+    expect(store.getSnapshot().status).toBe('idle')
     await store.refresh(true)
-    const shown = renderToStaticMarkup(createElement(HarnessUpdateOverlay, { updater: store, t: (k: string) => k }))
-    expect(shown).toContain('data-codex-update-overlay')
-    expect(shown).toContain('v0.3.3')
-    expect(shown).toContain(harnessReleaseUrl('0.3.3'))
-
-    store.dismiss('0.3.2:0.3.3')
-    expect(renderToStaticMarkup(createElement(HarnessUpdateOverlay, { updater: store, t: (k: string) => k }))).toBe('')
+    expect(store.getSnapshot()).toMatchObject({
+      status: 'update-available',
+      currentVersion: '0.3.2',
+      latestVersion: '0.3.3',
+      releaseUrl: harnessReleaseUrl('0.3.3'),
+    })
     store.dispose()
   })
 })

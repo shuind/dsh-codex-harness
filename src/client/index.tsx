@@ -1,6 +1,6 @@
 /** Browser controls, /compact decorator, and live activity line for Codex Harness. */
 
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useState } from 'react'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
@@ -14,7 +14,7 @@ import { OPENAI_CODEX_PROVIDER } from '../contracts/ui-contracts.ts'
 import type {
   CodexActivity, CodexConnectScope, CodexConnectSnapshot, LlmProvidersScope, ModelDirectorySnapshot, ModelDirectoryStore,
 } from '../contracts/ui-contracts.ts'
-import { HarnessUpdateStore, harnessUpdateNoticeKey } from '../contracts/update.ts'
+import { HarnessUpdateStore } from '../contracts/update.ts'
 import type { HarnessUpdateSnapshot } from '../contracts/update.ts'
 import { modelActivity, sameModelActivity } from './activity.ts'
 import presetEditorRemote from '../contracts/preset-editor-schema.ts'
@@ -350,43 +350,6 @@ function createPresetManager(ctx: Context): PresetManagerActions {
   }
 }
 
-export function HarnessUpdateOverlay({ updater, t }: { updater: HarnessUpdateStore } & PropsLocale<'codex'>) {
-  const snapshot = useSyncExternalStore(updater.subscribe, updater.getSnapshot, updater.getSnapshot)
-  const noticeKey = harnessUpdateNoticeKey(snapshot)
-  const visible = snapshot.status === 'update-available' && noticeKey !== undefined && snapshot.dismissedNotice !== noticeKey && snapshot.latestVersion !== undefined
-  useEffect(() => {
-    if (visible && noticeKey !== undefined) updater.markShown(noticeKey)
-  }, [visible, noticeKey, updater])
-  if (!visible || noticeKey === undefined || snapshot.latestVersion === undefined) return null
-  return (
-    <div
-      role="status"
-      aria-label={t('updateHeading')}
-      data-codex-update-overlay
-      style={{
-        position: 'absolute', top: 52, right: 18, zIndex: 30, display: 'inline-flex', alignItems: 'center', gap: 10,
-        maxWidth: 'calc(100vw - 36px)', padding: '6px 10px 6px 12px', border: '0.5px solid var(--dsw-alias-border-l2)',
-        borderRadius: 8, background: 'var(--dsw-alias-bg-module-platform, var(--dsw-alias-bg-layer-1))',
-        color: 'var(--dsw-alias-label-primary)', boxShadow: '0 4px 16px rgba(0, 0, 0, 0.14)',
-        fontSize: 12, lineHeight: '18px', whiteSpace: 'nowrap', boxSizing: 'border-box',
-      }}
-    >
-      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>Codex Harness {t('updateAvailable')} v{snapshot.latestVersion}</span>
-      {snapshot.releaseUrl && (
-        <a href={snapshot.releaseUrl} target="_blank" rel="noopener noreferrer"
-          style={{ color: 'var(--dsw-alias-brand-primary)', textDecoration: 'underline', textUnderlineOffset: 2, flexShrink: 0 }}>
-          {t('updateOpenRelease')}
-        </a>
-      )}
-      <button type="button" aria-label={t('updateDismiss')} title={t('updateDismiss')} onClick={() => updater.dismiss(noticeKey)}
-        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 20, height: 20, padding: 0, border: 0,
-          borderRadius: 4, background: 'transparent', color: 'var(--dsw-alias-label-secondary)', font: 'inherit', fontSize: 14, lineHeight: 1, cursor: 'pointer', flexShrink: 0 }}>
-        ×
-      </button>
-    </div>
-  )
-}
-
 /** Mount request controls and the plugin settings card through shared slots. */
 export interface ClientSettingsApi {
   bind(ctx: Context): CodexScope
@@ -474,16 +437,6 @@ export function applyWithSettingsApi(ctx: Context, api: ClientSettingsApi): void
     locale: NS,
     inject: injected,
   }, ActivityLine))
-  if (typeof (ctx.slots as { spec?(name: string): unknown }).spec !== 'function'
-    || (ctx.slots as { spec(name: string): unknown }).spec('shell.overlay') !== undefined) {
-    ctx.slots.inject('shell.overlay' as never, () => ctx.slots.register({
-      name: 'shell.overlay' as never,
-      id: 'codex-harness-update',
-      order: 45,
-      locale: NS,
-      inject: () => ({ updater: updateStore }),
-    } as never, HarnessUpdateOverlay as never))
-  }
   ctx.inject(
     ['remote', 'remote.codexPresetEditor'],
     settingsCtx => api.register(settingsCtx, settings, presetManager, updateStore),
