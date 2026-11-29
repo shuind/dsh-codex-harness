@@ -11,6 +11,7 @@ import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolsService, { defineTool } from '@deepseek-ai/dsh-tools'
 import CodexHybridExecutorPlugin from '../../src/entries/hybrid-executor.ts'
+import { renderHybridToolsSdk } from '../../src/hybrid/hybrid-sdk.ts'
 
 const contexts: Context[] = []
 afterEach(async () => {
@@ -368,5 +369,58 @@ describe('CodexHybridExecutor', () => {
     } finally {
       step2.dispose()
     }
+  })
+
+  it('documents read.limit hard cap in tools:sdk without duplicating explicit bounds', () => {
+    const sdk = renderHybridToolsSdk([
+      {
+        name: 'read',
+        description: 'Read a UTF-8 text file and return line-numbered content.',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['file_path'],
+          properties: {
+            file_path: { type: 'string', description: 'Path to read.' },
+            offset: { type: 'number', description: '1-based first line to return. Defaults to 1.' },
+            limit: { type: 'number', description: 'Maximum number of lines to return. Defaults to 2000.' },
+          },
+        },
+        output: { type: 'object', additionalProperties: false, properties: {} },
+      },
+    ])
+    expect(sdk).toContain('Maximum number of lines to return. Defaults to 2000. Hard max: <= 2000 (paginate with offset).')
+
+    const customCapSdk = renderHybridToolsSdk([
+      {
+        name: 'read',
+        description: 'Read file.',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            limit: { type: 'number', description: 'Maximum number of lines to return. Defaults to 500.' },
+          },
+        },
+        output: { type: 'object', additionalProperties: false, properties: {} },
+      },
+    ])
+    expect(customCapSdk).toContain('Defaults to 500. Hard max: <= 500 (paginate with offset).')
+
+    const alreadyBoundedSdk = renderHybridToolsSdk([
+      {
+        name: 'read',
+        description: 'Read file.',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            limit: { type: 'number', description: 'Lines to return (<= 2000). Defaults to 2000.' },
+          },
+        },
+        output: { type: 'object', additionalProperties: false, properties: {} },
+      },
+    ])
+    expect(alreadyBoundedSdk).not.toContain('Hard max:')
   })
 })

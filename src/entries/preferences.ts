@@ -7,12 +7,21 @@ export const Config: z<CodexSettings, CodexSettings, 'volatile-defined'> = CODEX
 
 export default class CodexPreferences extends Service {
   static Config = Config
+  private readonly listeners = new Set<() => void>()
 
   constructor(ctx: Context, private readonly value: ReturnType<typeof Config>) {
     super(ctx, 'codexPreferences')
+    ;(ctx as unknown as { on?: (event: string, listener: () => void) => void }).on?.('loader/volatile-update', () => {
+      for (const listener of [...this.listeners]) listener()
+    })
   }
 
   current(): CodexSettings {
     return this.value.get() ?? CODEX_SETTINGS_ENTRY
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
   }
 }

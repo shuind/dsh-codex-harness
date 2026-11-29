@@ -1,4 +1,49 @@
 import type { ToolPolicyRule } from '../contracts/tool-policy-contract.ts'
+import type { CodexConnectSnapshot } from '../contracts/ui-contracts.ts'
+
+export interface GptCapabilitiesState {
+  readonly hostedWebSearch: boolean
+  readonly codexSearch: boolean
+  readonly codexSearchModel?: string | undefined
+  readonly remoteCompaction: boolean
+  readonly imageGeneration: boolean
+  readonly imageModelHint?: string | undefined
+  readonly codexSubagent?: boolean | undefined
+  readonly codexSubagentModel?: string | undefined
+}
+
+export function resolveGptCapabilities(
+  codexSettings?: {
+    readonly hostedWebSearchEnabled?: boolean
+    readonly remoteCompactionEnabled?: boolean
+    readonly codexSubagentEnabled?: boolean
+    readonly codexSubagentModel?: string
+  } | undefined,
+  codexConnect?: CodexConnectSnapshot | undefined,
+): GptCapabilitiesState | undefined {
+  const connectReady = codexConnect?.status === 'ready'
+  if (codexSettings === undefined && !connectReady) return undefined
+  const subagentModel = codexSettings?.codexSubagentModel?.trim() || undefined
+  return {
+    hostedWebSearch: codexSettings !== undefined ? (codexSettings.hostedWebSearchEnabled ?? true) : false,
+    codexSearch: connectReady && codexConnect.searchEnabled === true,
+    codexSearchModel: connectReady ? codexConnect.searchModel : undefined,
+    remoteCompaction: (codexSettings !== undefined && (codexSettings.remoteCompactionEnabled ?? true))
+      || (connectReady && codexConnect.nativeCompaction === true),
+    imageGeneration: connectReady && codexConnect.imageGenerationEnabled === true,
+    imageModelHint: connectReady ? codexConnect.imageModelHint : undefined,
+    ...(codexSettings?.codexSubagentEnabled === true ? { codexSubagent: true } : {}),
+    ...(subagentModel !== undefined ? { codexSubagentModel: subagentModel } : {}),
+  }
+}
+
+export function formatGptImageBadge(hint: string | undefined): string {
+  const value = hint?.trim() ?? ''
+  if (!value || value === 'gpt-image-2.6-sunburst') return 'GPT-Image-2.6 Sunburst'
+  if (value === 'gpt-image-2.6-flare') return 'GPT-Image-2.6 Flare'
+  if (value === 'gpt-image-2') return 'GPT-Image-2'
+  return value
+}
 
 /** Ephemeral UI drafts only; accepted ConfigForms values remain authoritative. */
 export interface PresetDraft {

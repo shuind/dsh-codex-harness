@@ -118,12 +118,29 @@ describe('desktop client contracts', () => {
     const bundle = renderToStaticMarkup(<DesktopSettingsCard {...props} view="page" />)
     expect(bundle).toBe(summary); expect(bundle).not.toContain('<form')
     const page = renderToStaticMarkup(<CodexSettingsTab {...props} initialPage="runtime" />)
-    for (const label of ['contextWindowControl', 'fastModeControl', 'settingsRuntimeScope', 'settingsPreferHostedSearch', 'settingsPreferRemoteCompaction']) expect(page).toContain(label)
+    for (const label of ['capabilitiesConnectCollapsedTitle', 'contextWindowControl', 'proModeControl', 'fastModeControl', 'settingsRuntimeScope', 'settingsPreferHostedSearch', 'settingsPreferRemoteCompaction']) expect(page).toContain(label)
+    expect(page).toContain('data-collapsed="true"')
     expect(page).not.toContain('contextSize')
     expect(page).not.toContain('type="number"')
+    expect(page).not.toContain('<form')
     for (const label of ['capabilityTerminal', 'capabilityPlan', 'capabilityPatch', 'capabilityPrompt', 'personaLabel', 'toolPolicyPresetChoice', 'toolPolicyAdvanced']) expect(page).not.toContain(label)
-    expect(page.match(/role="switch"/g)).toHaveLength(6)
+    expect(page.match(/role="switch"/g)).toHaveLength(7)
+    const connectedPage = renderToStaticMarkup(<CodexSettingsTab {...props} initialPage="runtime" getCodexConnectScope={() => ({
+      getSnapshot: () => ({ status: 'ready', writable: true, searchEnabled: true, imageGenerationEnabled: false }),
+      subscribe: () => () => {},
+      setModelOverride: async () => {},
+    })} />)
+    expect(connectedPage).toContain('capabilitiesConnectHeading')
+    expect(connectedPage.match(/role="switch"/g)).toHaveLength(10)
     expect(page).not.toContain('role="tab"')
+    const helpPage = renderToStaticMarkup(<CodexSettingsTab {...props} initialPage="help" />)
+    expect(helpPage).toContain('data-help-section="faq"')
+    expect(helpPage).toContain('data-help-section="connect"')
+    expect(helpPage).toContain('data-help-section="updates"')
+    expect(helpPage).toContain('https://github.com/shuind/dsh-codex-connect')
+    expect(helpPage).toContain('https://github.com/shuind/dsh-codex-harness/releases')
+    expect(helpPage).toContain('data-nav-align="end"')
+    expect(helpPage).not.toContain('role="switch"')
   })
 })
 
@@ -213,6 +230,7 @@ for (const { name, runtime, policyServed } of bundleFixtures) {
       return { ok: true, value: row }
     })
     const unmount = vi.fn(async () => {})
+    const proModeSessions = new Map<string, boolean>()
     const catalog = vi.fn(async () => ({ ok: true, value: { presets: [
       { id: 'sdk-preset-id', name: 'Readable SDK preset', description: '', isDefault: false },
     ], excludedCount: 0 } }))
@@ -222,7 +240,9 @@ for (const { name, runtime, policyServed } of bundleFixtures) {
       console, crypto: globalThis.crypto, AbortController, AbortSignal, setTimeout, clearTimeout,
     })
     ctx.provide('typert', { remotes: { register: (contribution: any) => {
-      expect(contribution.descriptors.map((d: any) => d.method)).toEqual(['catalog', 'tools', 'prompts', 'read'])
+      expect(contribution.descriptors.map((d: any) => d.method)).toEqual([
+        'catalog', 'tools', 'prompts', 'read', 'proModeGet', 'proModeSet', 'updateCheck', 'codexSubagentModels',
+      ])
       return unmount
     } } })
     ctx.provide('connection', {
@@ -230,6 +250,34 @@ for (const { name, runtime, policyServed } of bundleFixtures) {
       registerGenerationSource: () => () => {}, start: () => ({ stop: () => {} }),
       rpc: { open: () => {}, call: (_base: string, endpoint: string, body: any) => {
         if (endpoint === 'codexPresetEditor/catalog') return catalog()
+        if (endpoint === 'codexPresetEditor/updateCheck') {
+          return {
+            ok: true,
+            value: {
+              status: 'update-available',
+              currentVersion: '0.3.2',
+              latestVersion: '0.3.3',
+              releaseUrl: 'https://github.com/shuind/dsh-codex-harness/releases/tag/v0.3.3',
+            },
+          }
+        }
+        if (endpoint === 'codexPresetEditor/codexSubagentModels') {
+          return {
+            ok: true,
+            value: {
+              available: true,
+              models: [{ id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' }],
+            },
+          }
+        }
+        if (endpoint === 'codexPresetEditor/proModeGet') {
+          return { ok: true, value: { enabled: proModeSessions.get(body.args.sessionId) === true } }
+        }
+        if (endpoint === 'codexPresetEditor/proModeSet') {
+          const { sessionId, enabled } = body.args.input
+          proModeSessions.set(sessionId, enabled)
+          return { ok: true, value: { enabled } }
+        }
         if (endpoint === 'codexPresetEditor/prompts') {
           expect(body.args.id).toBe('sdk-preset-id')
           return { ok: true, value: { preset: body.args.id, sections: [{ name: 'deployment:persona-prefix', label: 'Native Persona', text: 'SDK native persona', editable: true, order: -10, complete: true, interpolate: true }] } }
@@ -257,6 +305,14 @@ for (const { name, runtime, policyServed } of bundleFixtures) {
       expect(card).toBeDefined()
       expect(card.options).toMatchObject({ key: '@shuind/dsh-codex-harness', locale: 'codex' })
       expect(entries.filter(entry => entry.options.name === 'conversation.input.right')).toHaveLength(1)
+      const inputRight = entries.find(entry => entry.options.name === 'conversation.input.right')
+      expect(inputRight).toBeDefined()
+      const inputFace = inputRight.options.inject('session-pro-test')
+      expect(inputFace.injectedSessionId).toBe('session-pro-test')
+      await inputFace.presetManager.ready
+      expect(await inputFace.presetManager.remote.codexPresetEditor.proModeGet('session-pro-test')).toEqual({ ok: true, value: { enabled: false } })
+      expect(await inputFace.presetManager.remote.codexPresetEditor.proModeSet({ sessionId: 'session-pro-test', enabled: true })).toEqual({ ok: true, value: { enabled: true } })
+      expect(await inputFace.presetManager.remote.codexPresetEditor.proModeGet('session-pro-test')).toEqual({ ok: true, value: { enabled: true } })
       expect(entries.find(entry => entry.options.id === 'codex-activity')?.options).toMatchObject({ name: 'conversation.input.dock', order: -100 })
       const tab = entries.find(entry => entry.options.name === 'settings.plugins.tab')
       expect(tab.options).toMatchObject({ id: 'codex-harness', order: 30, locale: 'codex' })
@@ -314,19 +370,42 @@ for (const { name, runtime, policyServed } of bundleFixtures) {
         const tabPage = renderToStaticMarkup(<CodexSettingsTab {...tabFace}
           useSettings={(select: (state: unknown) => unknown) => select(tabFace.hooks.settings.getSnapshot())} t={(key: string) => key} />)
         expect(tabPage).toBe(page)
+        expect(tabPage).not.toContain('data-tool-group="gpt"')
+        expect(tabPage).toContain('data-tool-group="other"')
         expect(tabPage).toContain('GPT-Image-2.6 Sunburst')
+        const globalPage = renderToStaticMarkup(<CodexSettingsTab {...tabFace} initialPage="runtime"
+          useSettings={(select: (state: unknown) => unknown) => select(tabFace.hooks.settings.getSnapshot())} t={(key: string) => key} />)
+        expect(globalPage).toContain('data-global-capability="web_search"')
+        expect(globalPage).toContain('data-global-capability="codex_connect_image_generate"')
+        expect(globalPage).toContain('capabilityRegistered')
+        expect(globalPage).toContain('GPT-Image-2.6 Sunburst')
         const connectScope = tabFace.getCodexConnectScope?.()
         expect(connectScope).toBeDefined()
         const onConnectChange = vi.fn()
         const offConnect = connectScope!.subscribe(onConnectChange)
         await expect((ctx as any).configForms.get('llm-openai-codex').mutate([{ op: 'set', path: ['imageModelHint'], value: 'gpt-image-2' }], 5)).resolves.toBe(true)
+        await expect(connectScope!.setSearchEnabled?.(false)).resolves.toBeUndefined()
+        await expect(connectScope!.setImageGenerationEnabled?.(false)).resolves.toBeUndefined()
         offConnect()
         expect(onConnectChange).toHaveBeenCalled()
         expect(connectScope!.getSnapshot().imageModelHint).toBe('gpt-image-2')
+        expect(connectScope!.getSnapshot().searchEnabled).toBe(false)
+        expect(connectScope!.getSnapshot().imageGenerationEnabled).toBe(false)
         const updatedTabPage = renderToStaticMarkup(<CodexSettingsTab {...tabFace}
           useSettings={(select: (state: unknown) => unknown) => select(tabFace.hooks.settings.getSnapshot())} t={(key: string) => key} />)
         expect(updatedTabPage).toContain('GPT-Image-2')
         expect(updatedTabPage).not.toContain('GPT-Image-2.6 Sunburst')
+        const updatedGlobalPage = renderToStaticMarkup(<CodexSettingsTab {...tabFace} initialPage="runtime"
+          useSettings={(select: (state: unknown) => unknown) => select(tabFace.hooks.settings.getSnapshot())} t={(key: string) => key} />)
+        expect(updatedGlobalPage).toContain('capabilityNotRegistered')
+        expect(updatedGlobalPage).toContain('GPT-Image-2')
+        await tabFace.updateStore?.refresh(true)
+        const updateHelpPage = renderToStaticMarkup(<CodexSettingsTab {...tabFace} initialPage="help"
+          useSettings={(select: (state: unknown) => unknown) => select(tabFace.hooks.settings.getSnapshot())} t={(key: string) => key} />)
+        expect(updateHelpPage).toContain('data-codex-update-banner')
+        expect(updateHelpPage).toContain('v0.3.3')
+        expect(updateHelpPage).toContain('https://github.com/shuind/dsh-codex-harness/releases/tag/v0.3.3')
+        expect(updateHelpPage).toContain('https://github.com/shuind/dsh-codex-connect')
         expect(face.hooks.settings.getSnapshot().value).not.toHaveProperty('rules')
       } else {
         expect(policyForm).toBeUndefined()

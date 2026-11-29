@@ -4,6 +4,11 @@ import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { zstdCompressSync, zstdDecompressSync } from 'node:zlib'
 import { isGptModel } from '../contracts/settings.ts'
+import {
+  applyBackgroundStreamBody,
+  isOfficialOpenAiResponsesUrl,
+  wrapResilientBackgroundSseResponse,
+} from './background-stream.ts'
 import { captureCodexErrors } from './sse-diagnostics.ts'
 import {
   applyRequestWireOptions,
@@ -27,6 +32,7 @@ interface CapabilityEntry {
 const CAPABILITY_CACHE_TTL_MS = 10 * 60_000
 const CAPABILITY_CACHE_MAX_ENTRIES = 64
 export const CONTEXT_LIMIT_ERROR = /context_length_exceeded|maximum context length|context window|too many tokens/i
+const REASONING_MODE_ERROR = /reasoning\.mode|reasoning_mode|['"`]mode['"`].*\bpro\b/i
 const WEB_SEARCH_ERROR = /web_search|external_web_access/i
 const CUSTOM_PATCH_ERROR = /apply_patch|custom_tool|custom\s+tool|grammar|lark/i
 
@@ -108,7 +114,7 @@ function shouldFallbackResponse(response: Response, errorText: string): boolean 
     && response.status !== 422) {
     return false
   }
-  return !CONTEXT_LIMIT_ERROR.test(errorText)
+  return !CONTEXT_LIMIT_ERROR.test(errorText) && !REASONING_MODE_ERROR.test(errorText)
 }
 
 function isAbortError(error: unknown, signal: AbortSignal): boolean {
@@ -173,9 +179,22 @@ function installGlobalHostedWebSearchPatch(): () => void {
     if (isNativeCompactionTriggerBody(body)) return requestAndCapture(input, init)
 
     const requestBody = applyRequestWireOptions(body, options)
-    const baseBody = isGptModel(requestBody.model) && hasRemoteCompaction(requestBody, options.trustedCheckpoints)
-      ? replaceRemoteCompactions(requestBody, options.trustedCheckpoints)
-      : requestBody
+    const useBackgroundStream = options.reasoningMode === 'pro'
+      && options.backgroundStream === true
+      && isOfficialOpenAiResponsesUrl(request.url)
+      && requestBody.stream === true
+      && requestBody.background !== false
+    const transportBody = useBackgroundStream ? applyBackgroundStreamBody(requestBody) : requestBody
+    const sendResponsesRequest = async (target: RequestInfo | URL, requestInit?: RequestInit): Promise<Response> => {
+      const response = await original(target, requestInit)
+      const wrapped = useBackgroundStream
+        ? wrapResilientBackgroundSseResponse(response, request, original)
+        : response
+      return captureCodexErrors(wrapped)
+    }
+    const baseBody = isGptModel(transportBody.model) && hasRemoteCompaction(transportBody, options.trustedCheckpoints)
+      ? replaceRemoteCompactions(transportBody, options.trustedCheckpoints)
+      : transportBody
     const key = capabilityKey(request.url, baseBody.model)
     const activeOptions = effectiveWireOptions(key, options)
 
@@ -189,18 +208,18 @@ function installGlobalHostedWebSearchPatch(): () => void {
 
     if (!usesHostedWebSearch && !usesCustomApplyPatch) {
       return baseBody === body
-        ? requestAndCapture(input, init)
-        : requestAndCapture(jsonRequest(request, baseBody))
+        ? sendResponsesRequest(input, init)
+        : sendResponsesRequest(jsonRequest(request, baseBody))
     }
 
     const hostedBody = rewriteCodexResponsesBody(baseBody, activeOptions)
     const hostedRequest = jsonRequest(request, hostedBody)
     const fallbackRequest = baseBody === body ? request.clone() : jsonRequest(request, baseBody)
-    const sendPlainFallback = (): Promise<Response> => requestAndCapture(fallbackRequest)
+    const sendPlainFallback = (): Promise<Response> => sendResponsesRequest(fallbackRequest)
 
     let response: Response
     try {
-      response = await requestAndCapture(hostedRequest)
+      response = await sendResponsesRequest(hostedRequest)
     } catch (error) {
       if (isAbortError(error, request.signal)) throw error
       // Transport failures fall back once without poisoning the capability cache.
@@ -222,7 +241,7 @@ function installGlobalHostedWebSearchPatch(): () => void {
         mentionsWebSearch ? { hostedWebSearch: false } : { customApplyPatch: false },
       )
       try {
-        const reducedResponse = await requestAndCapture(
+        const reducedResponse = await sendResponsesRequest(
           jsonRequest(request, rewriteCodexResponsesBody(baseBody, reducedOptions)),
         )
         if (reducedResponse.ok) return reducedResponse

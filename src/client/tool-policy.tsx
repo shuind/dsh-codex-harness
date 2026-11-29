@@ -15,13 +15,13 @@ import type {
   PresetToolEntry, ToolAction, ToolActionContext, ToolPolicyRule,
 } from '../contracts/tool-policy-contract.ts'
 import { PRESET_PROMPT_NAMES } from '../contracts/ui-contracts.ts'
-import type { CodexConnectSnapshot } from '../contracts/ui-contracts.ts'
-import { acceptPresetSave, editPresetDraft, preparePresetSave, presetRules, sameRules } from './policy-drafts.ts'
-import type { PresetDrafts } from './policy-drafts.ts'
+import { acceptPresetSave, editPresetDraft, formatGptImageBadge, preparePresetSave, presetRules, resolveGptCapabilities, sameRules } from './policy-drafts.ts'
+import type { GptCapabilitiesState, PresetDrafts } from './policy-drafts.ts'
 import { groupOf, humanLabels, policyStyles, toolPolicyEn, toolPolicyZh } from './policy-locale.ts'
 import type { ToolGroupId } from './policy-locale.ts'
 export type { ToolPolicyRule } from '../contracts/tool-policy-contract.ts'
-export { toolPolicyEn, toolPolicyZh }
+export type { GptCapabilitiesState }
+export { formatGptImageBadge, resolveGptCapabilities, toolPolicyEn, toolPolicyZh }
 
 export const TOOL_POLICY_NAMESPACE = 'codex-tool-policy'
 export interface ToolPolicySettings { readonly rules: readonly ToolPolicyRule[] }
@@ -87,46 +87,13 @@ export function saveToolPolicy(form: ToolPolicyForm, rules: readonly ToolPolicyR
   return form.mutate([{ op: 'set', path: ['rules'], value }], revision)
 }
 
-export interface GptCapabilitiesState {
-  readonly hostedWebSearch: boolean
-  readonly codexSearch: boolean
-  readonly codexSearchModel?: string | undefined
-  readonly remoteCompaction: boolean
-  readonly imageGeneration: boolean
-  readonly imageModelHint?: string | undefined
-}
-
-export function resolveGptCapabilities(
-  codexSettings?: { readonly hostedWebSearchEnabled?: boolean; readonly remoteCompactionEnabled?: boolean } | undefined,
-  codexConnect?: CodexConnectSnapshot | undefined,
-): GptCapabilitiesState | undefined {
-  const connectReady = codexConnect?.status === 'ready'
-  if (codexSettings === undefined && !connectReady) return undefined
-  return {
-    hostedWebSearch: codexSettings !== undefined ? (codexSettings.hostedWebSearchEnabled ?? true) : false,
-    codexSearch: connectReady && codexConnect.searchEnabled === true,
-    codexSearchModel: connectReady ? codexConnect.searchModel : undefined,
-    remoteCompaction: (codexSettings !== undefined && (codexSettings.remoteCompactionEnabled ?? true))
-      || (connectReady && codexConnect.nativeCompaction === true),
-    imageGeneration: connectReady && codexConnect.imageGenerationEnabled === true,
-    imageModelHint: connectReady ? codexConnect.imageModelHint : undefined,
-  }
-}
-
-function formatGptImageBadge(hint: string | undefined): string {
-  const value = hint?.trim() ?? ''
-  if (!value || value === 'gpt-image-2.6-sunburst') return 'GPT-Image-2.6 Sunburst'
-  if (value === 'gpt-image-2.6-flare') return 'GPT-Image-2.6 Flare'
-  if (value === 'gpt-image-2') return 'GPT-Image-2'
-  return value
-}
-
 export type ToolPolicySubMode = 'tools' | 'prompts' | 'definition'
 export type ToolPolicyMode = ToolPolicySubMode | 'inactive'
 type PolicyProps = PropsLocale<'codex'> & {
   presetManager?: PresetManagerActions | undefined
   mode?: ToolPolicyMode
   gptCapabilities?: GptCapabilitiesState | undefined
+  toolsVersion?: number | undefined
 }
 type ToolsView = { preset: string; status: 'loading' | 'ready' | 'error'; value?: PresetToolCatalog }
 type PromptsView = { preset: string; status: 'loading' | 'ready' | 'error'; value?: PresetPromptCatalog }
@@ -134,9 +101,8 @@ const isPromptName = (name: string): name is PresetPromptName => (PRESET_PROMPT_
 
 const GROUP_META: readonly {
   id: ToolGroupId
-  labelKey: 'toolPolicyGptGroup' | 'toolPolicyCommandGroup' | 'toolPolicyFileGroup' | 'toolPolicyPlanGroup' | 'toolPolicyCollabGroup' | 'toolPolicyOtherGroup'
+  labelKey: 'toolPolicyCommandGroup' | 'toolPolicyFileGroup' | 'toolPolicyPlanGroup' | 'toolPolicyCollabGroup' | 'toolPolicyOtherGroup'
 }[] = [
-  { id: 'gpt', labelKey: 'toolPolicyGptGroup' },
   { id: 'command', labelKey: 'toolPolicyCommandGroup' },
   { id: 'file', labelKey: 'toolPolicyFileGroup' },
   { id: 'plan', labelKey: 'toolPolicyPlanGroup' },
@@ -149,7 +115,7 @@ export function ToolPolicySection({ binding, ...props }: { binding: ToolPolicyBi
   return form === undefined ? null : <ToolPolicySettingsCard form={form} {...props} />
 }
 
-export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gptCapabilities, t }: { form: ToolPolicyForm } & PolicyProps) {
+export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gptCapabilities, toolsVersion = 0, t }: { form: ToolPolicyForm } & PolicyProps) {
   const snapshot = useSyncExternalStore(listener => form.subscribe(listener), () => form.getSnapshot(), () => form.getSnapshot())
   const [subMode, setSubMode] = useState<ToolPolicySubMode>(mode === 'prompts' || mode === 'definition' ? mode : 'tools')
   const prevMode = useRef(mode)
@@ -199,6 +165,13 @@ export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gp
     }).catch(() => { if (alive.current && ticket === toolsRequest.current) setToolsView({ preset: selectedId, status: 'error' }) })
   }
   useEffect(() => { loadTools(); return () => { toolsRequest.current++ } }, [presetManager, selectedId])
+  const loadedToolsVersion = useRef(toolsVersion)
+  useEffect(() => {
+    if (mode !== 'inactive' && loadedToolsVersion.current !== toolsVersion) {
+      loadedToolsVersion.current = toolsVersion
+      loadTools(true)
+    }
+  }, [mode, toolsVersion, presetManager, selectedId])
 
   const cached = presetManager && selectedId ? cachedPresetTools(presetManager, selectedId) : undefined
   const inventory = toolsView?.preset === selectedId && toolsView.status === 'error' ? undefined : toolsView?.preset === selectedId && toolsView.status === 'ready' ? toolsView.value : cached
@@ -318,8 +291,15 @@ export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gp
 
   const gptSearchActive = gptCapabilities?.hostedWebSearch === true || gptCapabilities?.codexSearch === true
   const gptBadgeFor = (tool: PresetToolEntry): { label: string; title: string } | undefined => {
+    if (tool.name === 'codex_subagent') {
+      const model = gptCapabilities?.codexSubagentModel
+      return {
+        label: model ? `${t('toolPolicyGptCodexSearch')} · ${model}` : t('toolPolicyGptCodexSearch'),
+        title: t('toolPolicyGptSubagentTitle'),
+      }
+    }
     if (tool.name === 'codex_connect_image_generate') {
-      return { label: formatGptImageBadge(gptCapabilities?.imageModelHint), title: t('toolPolicyGptImageTitle') }
+      return { label: `${t('toolPolicyGptCodexSearch')} · ${formatGptImageBadge(gptCapabilities?.imageModelHint)}`, title: t('toolPolicyGptImageTitle') }
     }
     if (tool.name === 'web_search' && gptSearchActive) {
       const model = gptCapabilities?.codexSearchModel
@@ -340,7 +320,7 @@ export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gp
     return undefined
   }
 
-  const renderRows = (tools: readonly PresetToolEntry[], includeCompaction = false) => <div className="codex-tool-policy-table" role="table" aria-label={t('toolPolicyTitle')}>
+  const renderRows = (tools: readonly PresetToolEntry[]) => <div className="codex-tool-policy-table" role="table" aria-label={t('toolPolicyTitle')}>
     {tools.map(tool => {
       const action = chosen(tool); const deferReason = deferUnavailableReason(tool)
       const supported = action === 'keep' || action === 'hide' || action === 'defer' || tool.replacements.some(option => option.action === action)
@@ -372,17 +352,7 @@ export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gp
         </div>
       </div>
     })}
-    {includeCompaction && <div key="__gpt_compaction__" role="row" className="codex-tool-policy-tool" data-gpt-capability="compaction">
-      <div role="cell" className="codex-tool-policy-name">
-        <code className="codex-tool-policy-identifier">/compact</code>
-        <span className="codex-tool-policy-description">{t('toolPolicyGptCompactionDesc')}</span>
-        <span className="codex-badge" data-tone="gpt">{t('toolPolicyGptCompactionBadge')}</span>
-      </div>
-      <div role="cell" className="codex-tool-policy-action">
-        <span className="codex-badge">{t('toolPolicyGptCompactionReadOnly')}</span>
-      </div>
-    </div>}
-    {tools.length === 0 && !includeCompaction && <p className="codex-tool-policy-note" style={{ padding: '12px 14px' }}>{t('toolPolicyNoMatches')}</p>}
+    {tools.length === 0 && <p className="codex-tool-policy-note" style={{ padding: '12px 14px' }}>{t('toolPolicyNoMatches')}</p>}
   </div>
 
   if (snapshot.status !== 'ready' || snapshot.value === undefined || mode === 'inactive') return null
@@ -396,8 +366,6 @@ export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gp
     return (!text || haystack.includes(text))
       && (filter === 'all' || (filter === 'modified' ? customized(tool) : filter === 'deferred' ? chosen(tool) === 'defer' : tool.replacements.some(option => option.available)))
   })
-  const compactionSearchText = `/compact compaction ${t('toolPolicyGptCompactionDesc')} ${t('toolPolicyGptCompactionBadge')} gpt`.toLowerCase()
-  const showCompactionRow = gptCapabilities?.remoteCompaction === true && filter === 'all' && (!text || compactionSearchText.includes(text))
 
   return <section className="codex-tool-policy" aria-label={t(activeSub === 'prompts' ? 'settingsPresetPrompts' : 'toolPolicyTitle')}>
     <style>{policyStyles}</style>
@@ -437,18 +405,16 @@ export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gp
           </div>
           {presetManager && selectedId && <button type="button" className="codex-btn" disabled={toolsStatus === 'loading'} onClick={() => loadTools(true)}>{t('toolPolicyToolsRefresh')}</button>}
         </div>}
-        {inventory && !duplicate && (isFiltering && shown.length === 0 && !showCompactionRow
+        {inventory && !duplicate && (isFiltering && shown.length === 0
           ? <div className="codex-card">{renderRows(shown)}</div>
           : GROUP_META.map(group => {
-            const tools = shown.filter(tool => groupOf(tool, gptSearchActive) === group.id)
-            const includeCompaction = group.id === 'gpt' && showCompactionRow
-            if (!tools.length && !includeCompaction) return null
+            const tools = shown.filter(tool => groupOf(tool) === group.id)
+            if (!tools.length) return null
             const changes = tools.filter(customized).length; const key = `${selectedId}/${group.id}`
-            const count = tools.length + (includeCompaction ? 1 : 0)
             return <details key={group.id} className="codex-group" data-tool-group={group.id} open={isFiltering ? true : (groupOpen.get(key) ?? true)}
               onToggle={event => { const open = event.currentTarget.open; setGroupOpen(previous => new Map(previous).set(key, open)) }}>
-              <summary><span>{t(group.labelKey)}</span><span className="codex-tool-policy-note">{count}{changes ? ` · ${changes} ${t('toolPolicyCustomized')}` : ''}</span></summary>
-              {renderRows(tools, includeCompaction)}
+              <summary><span>{t(group.labelKey)}</span><span className="codex-tool-policy-note">{tools.length}{changes ? ` · ${changes} ${t('toolPolicyCustomized')}` : ''}</span></summary>
+              {renderRows(tools)}
             </details>
           }))}
       </>}

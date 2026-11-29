@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { apply } from '../../src/entries/index.ts'
-import { CODEX_SETTINGS_ENTRY } from '../../src/contracts/settings.ts'
+import { CODEX_SETTINGS_ENTRY, supportsApiProMode } from '../../src/contracts/settings.ts'
+import { proModeStoreFor } from '../../src/presets/pro-mode-store.ts'
 import {
   addCodexApplyPatch,
   addHostedWebSearch,
+  applyRequestWireOptions,
   replaceRemoteCompactions,
   rewriteCodexApplyPatchHistory,
   rewriteCodexResponsesBody,
@@ -383,5 +385,176 @@ describe('Codex Responses wire rewrites', () => {
       model: 'gpt-5.4',
       tools: [{ type: 'function', name: 'apply_patch', description: 'patch files', parameters: {} }],
     }])
+  })
+
+  it('matches only GPT-5.6/6+ non-legacy-pro models for API Pro mode and injects reasoning.mode cleanly', () => {
+    for (const model of ['gpt-5.6-sol', 'gpt-5.6-luna', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.2-sol', 'openai/gpt-6.2-sol']) {
+      expect(supportsApiProMode(model)).toBe(true)
+    }
+    for (const model of ['gpt-5.4', 'gpt-5.5', 'gpt-5.4-pro', 'gpt-5.5-pro', 'gpt-5.4-pro-2026-03-05', 'gpt-4o', 'deepseek-chat', '']) {
+      expect(supportsApiProMode(model)).toBe(false)
+    }
+
+    expect(applyRequestWireOptions({
+      model: 'gpt-6.2-sol',
+      reasoning: { effort: 'high' },
+      include: ['web_search_call.action.sources'],
+    }, { reasoningMode: 'pro' })).toEqual({
+      model: 'gpt-6.2-sol',
+      reasoning: { effort: 'high', mode: 'pro', summary: 'auto' },
+      include: ['web_search_call.action.sources', 'reasoning.encrypted_content'],
+    })
+
+    // Preserves explicit summary and existing reasoning.mode without duplicating include.
+    expect(applyRequestWireOptions({
+      model: 'gpt-6.2-sol',
+      reasoning: { effort: 'xhigh', summary: 'detailed' },
+      include: ['reasoning.encrypted_content'],
+    }, { reasoningMode: 'pro' })).toEqual({
+      model: 'gpt-6.2-sol',
+      reasoning: { effort: 'xhigh', summary: 'detailed', mode: 'pro' },
+      include: ['reasoning.encrypted_content'],
+    })
+
+    expect(applyRequestWireOptions({
+      model: 'gpt-6.2-sol',
+      reasoning: { effort: 'high', mode: 'standard' },
+    }, { reasoningMode: 'pro' })).toEqual({
+      model: 'gpt-6.2-sol',
+      reasoning: { effort: 'high', mode: 'standard' },
+    })
+
+    // Never injects reasoning.mode on legacy standalone -pro or older GPT models.
+    expect(applyRequestWireOptions({ model: 'gpt-5.4-pro' }, { reasoningMode: 'pro' })).toEqual({ model: 'gpt-5.4-pro' })
+    expect(applyRequestWireOptions({ model: 'gpt-5.4' }, { reasoningMode: 'pro' })).toEqual({ model: 'gpt-5.4' })
+  })
+
+  it('gates ephemeral per-session Pro mode by sessionId, provider, purpose, and never downgrades on reasoning.mode errors', async () => {
+    const originalFetch = globalThis.fetch
+    const seen: Array<{ url: string; body: Record<string, unknown> }> = []
+    let rejectProMode = false
+    globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init)
+      const body = JSON.parse(await request.text()) as Record<string, unknown>
+      seen.push({ url: request.url, body })
+      if (rejectProMode) {
+        return new Response(JSON.stringify({
+          error: { message: 'Unsupported parameter: reasoning.mode is not available for this model' },
+        }), { status: 400, headers: { 'content-type': 'application/json' } })
+      }
+      return Response.json({ ok: true })
+    }
+
+    const listeners = new Map<string, Array<(...args: any[]) => unknown>>()
+    const disposers: Array<() => void> = []
+    const root = {}
+    const ctx = {
+      root,
+      tools: { register: () => {} },
+      systemPrompt: { section: () => {} },
+      fs: { sandboxMode: undefined },
+      get: (name: string) => name === 'settings'
+        ? { describe: () => [{ ns: 'codex', value: CODEX_SETTINGS_ENTRY }] }
+        : undefined,
+      on: (event: string, listener: (...args: any[]) => unknown) => {
+        const list = listeners.get(event) ?? []
+        list.push(listener)
+        listeners.set(event, list)
+        return () => {}
+      },
+      effect: (factory: () => (() => void) | void) => {
+        const off = factory()
+        if (typeof off === 'function') disposers.push(off)
+      },
+      inject: () => {},
+      logger: { warn: () => {} },
+    } as unknown as Context
+
+    apply(ctx, { codexCore: false })
+    const llmStream = listeners.get('llm/stream')![0]!
+    const store = proModeStoreFor(ctx)
+    store.set('sess-pro', true)
+
+    try {
+      const invoke = async (options: Record<string, unknown>, url: string, body: Record<string, unknown>) => {
+        let status: number | undefined
+        const stream = llmStream(options, async function* () {
+          const res = await globalThis.fetch(url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          })
+          status = res.status
+        }) as AsyncIterable<unknown>
+        await collectChunks(stream)
+        return status
+      }
+
+      // 1) Official api.openai.com + enabled session -> reasoning.mode=pro + background=true + store=true
+      await invoke(
+        { provider: 'openai', model: 'gpt-6.2-sol', sessionId: 'sess-pro' },
+        'https://api.openai.com/v1/responses',
+        { model: 'gpt-6.2-sol', stream: true, store: false, reasoning: { effort: 'high' } },
+      )
+      expect(seen[0]!.body).toEqual({
+        model: 'gpt-6.2-sol',
+        stream: true,
+        background: true,
+        store: true,
+        reasoning: { effort: 'high', mode: 'pro', summary: 'auto' },
+        include: ['reasoning.encrypted_content'],
+      })
+
+      // 2) Different session (default OFF) -> untouched
+      await invoke(
+        { provider: 'openai', model: 'gpt-6.2-sol', sessionId: 'sess-other' },
+        'https://api.openai.com/v1/responses',
+        { model: 'gpt-6.2-sol', stream: true, store: false },
+      )
+      expect(seen[1]!.body).toEqual({ model: 'gpt-6.2-sol', stream: true, store: false })
+
+      // 3) openai-codex subscription -> never sends reasoning.mode=pro
+      await invoke(
+        { provider: 'openai-codex', model: 'gpt-6.2-sol', sessionId: 'sess-pro' },
+        'https://chatgpt.com/backend-api/codex/responses',
+        { model: 'gpt-6.2-sol', stream: true, store: false },
+      )
+      expect(seen[2]!.body).toEqual({ model: 'gpt-6.2-sol', stream: true, store: false })
+
+      // 4) Compaction auxiliary request -> never sends reasoning.mode=pro
+      await invoke(
+        { provider: 'openai', model: 'gpt-6.2-sol', sessionId: 'sess-pro', purpose: 'compaction' },
+        'https://api.openai.com/v1/responses',
+        { model: 'gpt-6.2-sol', stream: true, store: false },
+      )
+      expect(seen[3]!.body).toEqual({ model: 'gpt-6.2-sol', stream: true, store: false })
+
+      // 5) Custom non-official endpoint -> never sends reasoning.mode=pro or background:true
+      await invoke(
+        { provider: 'custom-openai', model: 'gpt-6.2-sol', sessionId: 'sess-pro' },
+        'https://relay.example/v1/responses',
+        { model: 'gpt-6.2-sol', stream: true, store: false },
+      )
+      expect(seen[4]!.body).toEqual({
+        model: 'gpt-6.2-sol',
+        stream: true,
+        store: false,
+      })
+
+      // 6) Server rejects reasoning.mode=pro -> surface 400 verbatim, do NOT silently downgrade or double-send
+      rejectProMode = true
+      const beforeReject = seen.length
+      const status = await invoke(
+        { provider: 'openai', model: 'gpt-6.2-sol', sessionId: 'sess-pro' },
+        'https://api.openai.com/v1/responses',
+        { model: 'gpt-6.2-sol', stream: true, store: false, tools: [{ type: 'function', name: 'web_search' }] },
+      )
+      expect(status).toBe(400)
+      expect(seen.length - beforeReject).toBe(1)
+    } finally {
+      for (const dispose of disposers) dispose()
+      globalThis.fetch = originalFetch
+    }
+    expect(store.get('sess-pro')).toBe(false)
   })
 })

@@ -49,10 +49,11 @@ describe('Codex client settings', () => {
     })
     for (let turn = 0; turn < 10; turn++) await Promise.resolve()
 
-    expect(slots).toEqual(['conversation.input.right', 'conversation.input.dock'])
+    expect(slots).toEqual(['conversation.input.right', 'conversation.input.dock', 'shell.overlay'])
     expect(registrations).toEqual([
       expect.objectContaining({ name: 'conversation.input.right', id: 'codex-fast', order: 0 }),
       expect.objectContaining({ name: 'conversation.input.dock', id: 'codex-activity', order: -100 }),
+      expect.objectContaining({ name: 'shell.overlay', id: 'codex-harness-update', order: 45 }),
     ])
     expect(registeredManager).toBeDefined()
     expect(await registeredManager.remote.codexPresetEditor.read('codex')).toMatchObject({ ok: true })

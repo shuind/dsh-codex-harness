@@ -7,6 +7,91 @@ export const CODEX_CONTEXT_MAX = 1_000_000
 export const OPENAI_CODEX_PROVIDER = 'openai-codex'
 export const OPENAI_CODEX_SETTINGS_NAMESPACE = 'llm-openai-codex'
 export const OPENAI_CODEX_MODEL_CATALOG_PATH = '/plugins/dsh-codex-connect/models'
+export const CODEX_SUBAGENT_TOOL_NAME = 'codex_subagent'
+export const CODEX_SUBAGENT_DEFAULT_PRESET = 'codex-hybrid'
+export const CODEX_SUBAGENT_PRESET_INHERIT = 'inherit'
+
+export interface CodexSubagentModelOption {
+  readonly id: string
+  readonly name: string
+  readonly efforts: readonly string[]
+  readonly defaultEffort?: string
+}
+
+export interface CodexSubagentModelCatalog {
+  readonly available: boolean
+  readonly models: readonly CodexSubagentModelOption[]
+}
+
+const API_PRO_MODE_MODEL = /^gpt-(?:5\.6|[6-9]|\d{2,})(?:[._-]|$)/i
+const LEGACY_PRO_MODEL_SLUG = /(?:^|[-_.])pro(?:$|[-_.])/i
+
+/**
+ * Models on the OpenAI Responses API that accept `reasoning.mode = "pro"`.
+ * Excludes standalone legacy `*-pro` slugs (e.g. `gpt-5.4-pro`, `gpt-5.5-pro`).
+ */
+export function supportsApiProMode(model: unknown): model is string {
+  if (typeof model !== 'string') return false
+  const trimmed = model.trim()
+  if (trimmed.length === 0) return false
+  const base = trimmed.includes('/') ? trimmed.slice(trimmed.lastIndexOf('/') + 1) : trimmed
+  return API_PRO_MODE_MODEL.test(base) && !LEGACY_PRO_MODEL_SLUG.test(base)
+}
+
+export interface LlmProviderRouteProfile {
+  readonly api?: string | undefined
+  readonly baseURL?: string | undefined
+  readonly baseUrl?: string | undefined
+  readonly models?: readonly { readonly id?: string; readonly api?: string; readonly baseURL?: string; readonly baseUrl?: string }[] | undefined
+  readonly modelOverrides?: Readonly<Record<string, { readonly api?: string; readonly baseURL?: string; readonly baseUrl?: string }>> | undefined
+}
+
+export type LlmProvidersMap = Readonly<Record<string, LlmProviderRouteProfile>>
+
+export interface LlmProvidersScope {
+  getSnapshot(): LlmProvidersMap | undefined
+  subscribe(listener: () => void): () => void
+}
+
+/** True only when `url` is an HTTPS official OpenAI API endpoint (`api.openai.com`). */
+export function isOfficialOpenAiBaseUrl(url: unknown): boolean {
+  if (typeof url !== 'string') return false
+  const trimmed = url.trim()
+  if (trimmed.length === 0) return false
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'api.openai.com'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * True only when `(provider, model)` routes to the official OpenAI Responses API
+ * (`https://api.openai.com`) on a Pro-capable GPT-5.6 / 6+ model.
+ */
+export function isOfficialOpenAiApiRoute(
+  provider: string | undefined,
+  model: string | undefined,
+  providers?: LlmProvidersMap | undefined,
+): boolean {
+  if (typeof provider !== 'string' || provider.length === 0 || provider === OPENAI_CODEX_PROVIDER) return false
+  if (!supportsApiProMode(model)) return false
+  const profile = providers?.[provider]
+  const override = model !== undefined ? profile?.modelOverrides?.[model] : undefined
+  const modelEntry = model !== undefined && Array.isArray(profile?.models)
+    ? profile.models.find(item => item?.id === model)
+    : undefined
+  const effectiveApi = override?.api ?? modelEntry?.api ?? profile?.api
+  if (effectiveApi !== undefined && effectiveApi !== 'openai-responses') return false
+  const effectiveBaseUrl = override?.baseURL ?? override?.baseUrl
+    ?? modelEntry?.baseURL ?? modelEntry?.baseUrl
+    ?? profile?.baseURL ?? profile?.baseUrl
+  if (typeof effectiveBaseUrl === 'string' && effectiveBaseUrl.trim().length > 0) {
+    return isOfficialOpenAiBaseUrl(effectiveBaseUrl)
+  }
+  return provider === 'openai'
+}
 
 export interface ContextWindowBounds {
   readonly defaultTokens?: number
@@ -169,6 +254,8 @@ export interface CodexConnectScope {
   subscribe(listener: () => void): () => void
   setModelOverride(modelId: string, tokens: number | undefined): Promise<void>
   setNativeCompaction?(enabled: boolean): Promise<void>
+  setSearchEnabled?(enabled: boolean): Promise<void>
+  setImageGenerationEnabled?(enabled: boolean): Promise<void>
 }
 
 export interface PresetPromptCatalog {

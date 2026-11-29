@@ -11,7 +11,7 @@ import {
   resolveContextWindowBounds,
 } from '../../src/contracts/ui-contracts.ts'
 import { bindCodexConnectScope } from '../../src/client/desktop.tsx'
-import { ComposerControls, ContextWindowControl } from '../../src/client/index.tsx'
+import { ComposerControls, ContextWindowControl, isProModeEligible, ProModeControl } from '../../src/client/index.tsx'
 
 describe('context window contracts and composer quick-adjust control', () => {
   it('resolves catalog defaults, ceilings, formatting, presets, and custom inputs', () => {
@@ -141,6 +141,10 @@ describe('context window contracts and composer quick-adjust control', () => {
     expect(snap2.imageModelHint).toBe('gpt-image-2.6-sunburst')
     await scope.setNativeCompaction?.(true)
     expect(form.set).toHaveBeenCalledWith('enableNativeCompaction', true)
+    await scope.setSearchEnabled?.(false)
+    expect(form.set).toHaveBeenCalledWith('enableSearch', false)
+    await scope.setImageGenerationEnabled?.(false)
+    expect(form.set).toHaveBeenCalledWith('enableImageGeneration', false)
 
     await scope.setModelOverride('gpt-6.1-sol', undefined)
     expect(form.unset).toHaveBeenCalledWith('contextWindowOverrides')
@@ -217,5 +221,80 @@ describe('context window contracts and composer quick-adjust control', () => {
       { status: 'ready', current: { provider: OPENAI_CODEX_PROVIDER, model: 'gpt-6.1-sol' } },
     )))
     expect(hiddenHtml).toBe('')
+  })
+
+  it('shows the ephemeral API Pro toggle only for eligible non-Codex-Connect GPT-5.6/6+ models', () => {
+    const storeFor = (snapshot: unknown) => ({ subscribe: () => () => {}, getSnapshot: () => snapshot })
+    const makeProps = (settingsValue: Record<string, unknown>, dirSnapshot: unknown, sessionId?: string) => ({
+      sessionId,
+      useSettings: (select: (state: unknown) => unknown) => select({ writable: true, value: settingsValue }),
+      setSetting: async () => {},
+      unsetSetting: async () => {},
+      presetManager: { ready: Promise.resolve(), remote: { codexPresetEditor: {} } },
+      modelDirectory: dirSnapshot === undefined ? undefined : storeFor(dirSnapshot),
+      t: (key: string) => key,
+    }) as any
+
+    expect(isProModeEligible({ status: 'ready', current: { provider: 'openai', model: 'gpt-6.2-sol' } }, true)).toBe(true)
+    expect(isProModeEligible({ status: 'ready', current: { provider: 'openai', model: 'gpt-5.6-sol' } }, true)).toBe(true)
+    expect(isProModeEligible({ status: 'ready', current: { provider: 'x', model: 'gpt-5.6-luna' } }, true, {
+      x: { api: 'openai-responses', baseURL: 'https://xcpcai.com/v1' },
+      openai: { api: 'openai-responses', baseURL: 'https://api.openai.com/v1' },
+    })).toBe(false)
+    expect(isProModeEligible({ status: 'ready', current: { provider: 'openai', model: 'gpt-6.2-sol' } }, true, {
+      openai: { api: 'openai-responses', baseURL: 'https://relay.example.com/v1' },
+    })).toBe(false)
+    expect(isProModeEligible({ status: 'ready', current: { provider: 'custom-official', model: 'gpt-6.2-sol' } }, true, {
+      'custom-official': { api: 'openai-responses', baseURL: 'https://api.openai.com/v1' },
+    })).toBe(true)
+    expect(isProModeEligible({ status: 'ready', current: { provider: 'x', model: 'gpt-5.6-luna' } }, true)).toBe(false)
+    expect(isProModeEligible({ status: 'ready', current: { provider: OPENAI_CODEX_PROVIDER, model: 'gpt-6.1-sol' } }, true)).toBe(false)
+    expect(isProModeEligible({ status: 'ready', current: { provider: 'openai', model: 'gpt-5.4' } }, true)).toBe(false)
+    expect(isProModeEligible({ status: 'ready', current: { provider: 'openai', model: 'gpt-5.4-pro' } }, true)).toBe(false)
+    expect(isProModeEligible({ status: 'ready', current: { provider: 'deepseek', model: 'deepseek-chat' } }, true)).toBe(false)
+    expect(isProModeEligible(undefined, false)).toBe(false)
+
+    const shown = renderToStaticMarkup(createElement(ComposerControls, makeProps(
+      { proModeControlEnabled: true, fastModeControlEnabled: true, contextWindowControlEnabled: true },
+      { status: 'ready', current: { provider: 'openai', model: 'gpt-6.2-sol' } },
+      'session-1',
+    )))
+    expect(shown).toContain('data-codex-pro-control="off"')
+    expect(shown).toContain('aria-checked="false"')
+    expect(shown).toContain('>pro<')
+
+    const hiddenBySetting = renderToStaticMarkup(createElement(ProModeControl, makeProps(
+      { proModeControlEnabled: false },
+      { status: 'ready', current: { provider: 'openai', model: 'gpt-6.2-sol' } },
+      'session-1',
+    )))
+    expect(hiddenBySetting).toBe('')
+
+    const hiddenOnConnect = renderToStaticMarkup(createElement(ProModeControl, makeProps(
+      { proModeControlEnabled: true },
+      { status: 'ready', current: { provider: OPENAI_CODEX_PROVIDER, model: 'gpt-6.1-sol' } },
+      'session-1',
+    )))
+    expect(hiddenOnConnect).toBe('')
+
+    const hiddenOnLegacyPro = renderToStaticMarkup(createElement(ProModeControl, makeProps(
+      { proModeControlEnabled: true },
+      { status: 'ready', current: { provider: 'openai', model: 'gpt-5.4-pro' } },
+      'session-1',
+    )))
+    expect(hiddenOnLegacyPro).toBe('')
+
+    const hiddenOnRelay = renderToStaticMarkup(createElement(ProModeControl, {
+      ...makeProps(
+        { proModeControlEnabled: true },
+        { status: 'ready', current: { provider: 'x', model: 'gpt-5.6-luna' } },
+        'session-1',
+      ),
+      getLlmProvidersScope: () => ({
+        getSnapshot: () => ({ x: { api: 'openai-responses', baseURL: 'https://xcpcai.com/v1' } }),
+        subscribe: () => () => {},
+      }),
+    }))
+    expect(hiddenOnRelay).toBe('')
   })
 })

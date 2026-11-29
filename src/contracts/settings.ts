@@ -3,7 +3,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
-import { CODEX_CONTEXT_MAX } from './ui-contracts.ts'
+import { CODEX_CONTEXT_MAX, CODEX_SUBAGENT_DEFAULT_PRESET, supportsApiProMode } from './ui-contracts.ts'
+export { supportsApiProMode }
 import {
   DEFAULT_CODEX_PERSONA,
   DEFAULT_CODEX_SYSTEM_PROMPT,
@@ -19,6 +20,8 @@ export interface CodexSettings {
   fast: boolean
   /** Show the Fast mode switch in the conversation composer. */
   fastModeControlEnabled: boolean
+  /** Show the ephemeral per-session API Pro mode switch in the conversation composer. */
+  proModeControlEnabled: boolean
   /** Show the quick context-window control in the conversation composer. */
   contextWindowControlEnabled: boolean
   /** Optional context capacity override, in tokens. */
@@ -45,12 +48,21 @@ export interface CodexSettings {
   remoteCompactionEnabled: boolean
   /** Show the Codex request/compaction activity indicator. */
   activityIndicatorEnabled: boolean
+  /** Globally register codex_subagent backed by the openai-codex subscription provider. */
+  codexSubagentEnabled: boolean
+  /** Optional openai-codex model id for codex_subagent (blank uses the first enabled model). */
+  codexSubagentModel?: string
+  /** Optional reasoning effort id for codex_subagent (blank uses the model default). */
+  codexSubagentEffort?: string
+  /** Preset for codex_subagent children ('codex-hybrid' by default, or 'inherit'). */
+  codexSubagentPreset: string
 }
 
 /** Default settings exposed even before a Codex session is opened. */
 export const CODEX_SETTINGS_ENTRY: CodexSettings = {
   fast: false,
   fastModeControlEnabled: true,
+  proModeControlEnabled: true,
   contextWindowControlEnabled: true,
   persona: DEFAULT_CODEX_PERSONA,
   harnessSourcePrompt: DEFAULT_DSH_CORE_SOURCE_PROMPT,
@@ -63,11 +75,14 @@ export const CODEX_SETTINGS_ENTRY: CodexSettings = {
   hostedWebSearchEnabled: true,
   remoteCompactionEnabled: true,
   activityIndicatorEnabled: true,
+  codexSubagentEnabled: false,
+  codexSubagentPreset: CODEX_SUBAGENT_DEFAULT_PRESET,
 }
 
 export const CODEX_SETTINGS_SCHEMA: z<CodexSettings> = z.object({
   fast: z.boolean().default(false),
   fastModeControlEnabled: z.boolean().default(true),
+  proModeControlEnabled: z.boolean().default(true),
   contextWindowControlEnabled: z.boolean().default(true),
   contextWindow: z.number().step(1).min(1).max(CODEX_CONTEXT_MAX).hidden(),
   persona: z.string().default(DEFAULT_CODEX_PERSONA),
@@ -81,6 +96,10 @@ export const CODEX_SETTINGS_SCHEMA: z<CodexSettings> = z.object({
   hostedWebSearchEnabled: z.boolean().default(true),
   remoteCompactionEnabled: z.boolean().default(true),
   activityIndicatorEnabled: z.boolean().default(true),
+  codexSubagentEnabled: z.boolean().default(false),
+  codexSubagentModel: z.string(),
+  codexSubagentEffort: z.string(),
+  codexSubagentPreset: z.string().default(CODEX_SUBAGENT_DEFAULT_PRESET),
 })
 
 interface SettingsReader {

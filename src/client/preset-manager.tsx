@@ -6,20 +6,26 @@ import type { RemoteResult, TypertClientRemote } from '@deepseek-ai/dsh-typert-p
 import {
   contextPresetsForBounds,
   formatCompactTokens,
+  isOfficialOpenAiApiRoute,
   OPENAI_CODEX_MODEL_CATALOG_PATH,
   OPENAI_CODEX_MODEL_LIMITS,
   OPENAI_CODEX_PROVIDER,
   parseCustomContextInput,
   resolveContextWindowBounds,
+  supportsApiProMode,
 } from '../contracts/ui-contracts.ts'
 import type {
   CodexConnectScope,
+  CodexSubagentModelCatalog,
+  LlmProvidersMap,
+  LlmProvidersScope,
   ModelDirectorySnapshot,
   ModelDirectoryStore,
   PresetCatalog,
   PresetDefinitionDocument,
 } from '../contracts/ui-contracts.ts'
 import type { PresetPromptCatalog, PresetToolCatalog } from '../contracts/tool-policy-contract.ts'
+import type { HarnessUpdateResult } from '../contracts/update.ts'
 import { readPresetWithRetry } from './preset-requests.ts'
 
 export interface PresetClientRemote extends TypertClientRemote {
@@ -28,6 +34,10 @@ export interface PresetClientRemote extends TypertClientRemote {
     tools?(id: string): Promise<RemoteResult<PresetToolCatalog>>
     prompts?(id: string): Promise<RemoteResult<PresetPromptCatalog>>
     read(id: string): Promise<RemoteResult<PresetDefinitionDocument>>
+    proModeGet?(sessionId: string): Promise<RemoteResult<{ enabled: boolean }>>
+    proModeSet?(input: { sessionId: string; enabled: boolean }): Promise<RemoteResult<{ enabled: boolean }>>
+    updateCheck?(): Promise<RemoteResult<HarnessUpdateResult>>
+    codexSubagentModels?(): Promise<RemoteResult<CodexSubagentModelCatalog>>
   }
 }
 
@@ -132,15 +142,15 @@ export function useModelDirectory(modelDirectory: ModelDirectoryStore | undefine
 export function pillStyle(active: boolean, writable: boolean) {
   return {
     boxSizing: 'border-box' as const,
-    display: 'inline-flex',
+    display: 'flex',
     alignItems: 'center',
     gap: 5,
     height: 28,
     border: 0,
-    borderRadius: 7,
-    padding: '0 6px',
+    borderRadius: 'var(--dsw-radius-sm, 7px)',
+    padding: '3px 6px 0',
     font: 'inherit',
-    fontSize: 12,
+    fontSize: 13,
     lineHeight: '20px',
     whiteSpace: 'nowrap' as const,
     color: active ? 'var(--dsw-static-blue-500)' : 'var(--dsw-alias-label-secondary)',
@@ -373,4 +383,115 @@ export function ContextWindowControl(props: ContextControlProps) {
       document.body,
     ) : null}
   </>
+}
+
+/** Show the ephemeral API Pro toggle only for official OpenAI API GPT-5.6/6+ models. */
+export function isProModeEligible(
+  snapshot: ModelDirectorySnapshot | undefined,
+  hasDirectory: boolean,
+  llmProviders?: LlmProvidersMap | undefined,
+): boolean {
+  if (!hasDirectory || snapshot?.status !== 'ready' || snapshot.current === undefined) return false
+  return isOfficialOpenAiApiRoute(snapshot.current.provider, snapshot.current.model, llmProviders)
+}
+
+export interface ProModeControlProps extends PropsLocale<'codex'> {
+  sessionId?: unknown
+  injectedSessionId?: string | undefined
+  useSettings: (select: (state: unknown) => unknown) => unknown
+  presetManager?: PresetManagerActions | undefined
+  modelDirectory?: ModelDirectoryStore | undefined
+  getLlmProvidersScope?: (() => LlmProvidersScope | undefined) | undefined
+}
+
+export function ProModeControl(props: ProModeControlProps) {
+  const { sessionId, injectedSessionId, useSettings, presetManager, modelDirectory, getLlmProvidersScope, t } = props
+  const dirSnapshot = useModelDirectory(modelDirectory)
+  const snapshot = useSettings(state => state) as { value?: { proModeControlEnabled?: boolean } }
+  const visible = snapshot.value?.proModeControlEnabled ?? true
+  const maybeOfficial = modelDirectory !== undefined && dirSnapshot?.status === 'ready'
+    && dirSnapshot.current?.provider !== OPENAI_CODEX_PROVIDER && supportsApiProMode(dirSnapshot.current?.model)
+  const providersScope = maybeOfficial ? getLlmProvidersScope?.() : undefined
+  const subscribeProviders = useCallback((listener: () => void) => providersScope ? providersScope.subscribe(listener) : NOOP_SUBSCRIBE(), [providersScope])
+  const getProvidersSnap = useCallback(() => providersScope?.getSnapshot(), [providersScope])
+  const llmProviders = useSyncExternalStore(subscribeProviders, getProvidersSnap, getProvidersSnap)
+  const eligible = isProModeEligible(dirSnapshot, modelDirectory !== undefined, llmProviders)
+  const rawSessionId = sessionId ?? injectedSessionId
+  const normalizedSessionId = typeof rawSessionId === 'string'
+    ? rawSessionId.trim()
+    : rawSessionId !== undefined && rawSessionId !== null
+      ? String(rawSessionId).trim()
+      : ''
+  const [enabled, setEnabled] = useState(false)
+  const [pending, setPending] = useState(false)
+  const activeSessionRef = useRef(normalizedSessionId)
+  const mountedRef = useRef(true)
+  activeSessionRef.current = normalizedSessionId
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  useEffect(() => {
+    setEnabled(false)
+    setPending(false)
+    if (!visible || !eligible || normalizedSessionId.length === 0) return undefined
+    let active = true
+    void Promise.resolve(presetManager?.ready).then(async () => {
+      const api = presetManager?.remote?.codexPresetEditor
+      if (!active || typeof api?.proModeGet !== 'function') return
+      const result = await api.proModeGet(normalizedSessionId)
+      if (active && result.ok) setEnabled(result.value.enabled)
+    }).catch(() => {})
+    return () => { active = false }
+  }, [visible, eligible, normalizedSessionId, presetManager])
+
+  if (!visible || !eligible) return null
+  const interactive = !pending && normalizedSessionId.length > 0
+  const label = enabled ? t('proOn') : t('proOff')
+  const toggle = (): void => {
+    if (!interactive) return
+    const targetSessionId = normalizedSessionId
+    const next = !enabled
+    setPending(true)
+    setEnabled(next)
+    void Promise.resolve(presetManager?.ready).then(async () => {
+      const api = presetManager?.remote?.codexPresetEditor
+      if (typeof api?.proModeSet !== 'function') {
+        if (mountedRef.current && activeSessionRef.current === targetSessionId) setEnabled(!next)
+        return
+      }
+      const result = await api.proModeSet({ sessionId: targetSessionId, enabled: next })
+      if (mountedRef.current && activeSessionRef.current === targetSessionId) {
+        setEnabled(result.ok ? result.value.enabled : !next)
+      }
+    }).catch(() => {
+      if (mountedRef.current && activeSessionRef.current === targetSessionId) setEnabled(!next)
+    }).finally(() => {
+      if (mountedRef.current && activeSessionRef.current === targetSessionId) setPending(false)
+    })
+  }
+
+  return (
+    <button
+      type="button"
+      role="switch"
+      disabled={!interactive}
+      aria-checked={enabled}
+      data-codex-pro-control={enabled ? 'on' : 'off'}
+      aria-label={label}
+      title={label}
+      onClick={toggle}
+      style={{
+        ...pillStyle(enabled, interactive),
+        ...(enabled ? { boxShadow: 'inset 0 0 0 1px var(--dsw-static-blue-500)' } : {}),
+      }}
+    >
+      <span>{t('pro')}</span>
+      <span style={{ color: enabled ? 'var(--dsw-static-blue-500)' : 'var(--dsw-alias-label-secondary)', fontSize: 12 }}>
+        {enabled ? t('fastStateOn') : t('fastStateOff')}
+      </span>
+    </button>
+  )
 }

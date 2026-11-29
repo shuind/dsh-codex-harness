@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Codex harness",
-    "description": "Customizable Codex coding preset, terminal and patch tools, and Responses enhancements for DeepSeek Harness."
+    "description": "Save tokens via deferred tools and hybrid batching, customize tools and prompts per preset (Codex hybrid preset included), and use quick context/Fast/compact controls; pair with Codex Connect to share subscription search, image generation, and subagents across all models; supports API Pro mode with official OpenAI keys."
   }
 }

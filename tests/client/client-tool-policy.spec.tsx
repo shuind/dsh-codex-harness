@@ -13,7 +13,7 @@ vi.mock('react', async importOriginal => ({
 import { bindToolPolicy, resolveGptCapabilities, validateToolPolicyRules, saveToolPolicy, ToolPolicySection, ToolPolicySettingsCard, toolPolicyEn, toolPolicyZh, withToolAction } from '../../src/client/tool-policy.tsx'
 import type { GptCapabilitiesState, ToolPolicyMode } from '../../src/client/tool-policy.tsx'
 import { PresetDefinitionCard } from '../../src/client/preset-manager.tsx'
-import { CodexSettingsTab, RuntimeSettingsEditor, saveDesktopSettings } from '../../src/client/desktop.tsx'
+import { CodexSettingsTab, HelpGuideSection, RuntimeSettingsEditor, saveDesktopSettings } from '../../src/client/desktop.tsx'
 import type { PresetPromptCatalog, PresetPromptName, ToolPolicyRule, PresetToolCatalog, PresetToolEntry } from '../../src/contracts/tool-policy-contract.ts'
 import { effectiveToolAction } from '../../src/contracts/tool-policy-contract.ts'
 import { cachePresetCatalog } from '../../src/client/preset-requests.ts'
@@ -375,24 +375,31 @@ describe('prompt overrides, runtime settings, and read-only preset definition vi
     } as any
     hooks.cursor = 0
     let tabTree = CodexSettingsTab({ t: (key: string) => key, toolPolicy: {}, presetManager: {} } as any)
+    const navButtons = elements(element(tabTree, node => node.type === 'nav'), node => node.type === 'button').map(node => node.props.children)
+    expect(navButtons).toEqual(['settingsToolsPage', 'settingsRuntimePage', 'settingsHelpPage'])
     expect(element(tabTree, node => node.type === ToolPolicySection).props.mode).toBe('tools')
     button(tabTree, 'settingsRuntimePage').props.onClick(); hooks.cursor = 0
     tabTree = CodexSettingsTab({ t: (key: string) => key, toolPolicy: {}, presetManager: {} } as any)
     expect(element(tabTree, node => node.type === RuntimeSettingsEditor).props.active).toBe(true)
+    expect(element(tabTree, node => node.type === ToolPolicySection).props.mode).toBe('inactive')
+    button(tabTree, 'settingsHelpPage').props.onClick(); hooks.cursor = 0
+    tabTree = CodexSettingsTab({ t: (key: string) => key, toolPolicy: {}, presetManager: {} } as any)
+    expect(element(tabTree, node => node.type === HelpGuideSection).props.active).toBe(true)
+    expect(element(tabTree, node => node.type === RuntimeSettingsEditor).props.active).toBe(false)
 
     hooks.values = []; hooks.cursor = 0
-    let rt = RuntimeSettingsEditor(runtimeProps)
+    const rt = RuntimeSettingsEditor(runtimeProps)
     const walk = (node: any): any[] => node == null || typeof node !== 'object' ? []
       : Array.isArray(node) ? node.flatMap(walk)
         : [node, ...walk(node.props?.children)]
     expect(walk(rt).some(node => node.type === 'input' && node.props?.type === 'number')).toBe(false)
+    expect(walk(rt).some(node => node.type === 'form')).toBe(false)
     element(rt, node => node.type === 'input' && node.props['aria-label'] === 'fast').props.onChange({ target: { checked: true } })
-    hooks.cursor = 0; rt = RuntimeSettingsEditor(runtimeProps)
-    element(rt, node => node.type === 'form').props.onSubmit({ preventDefault() {} }); await settle()
+    await settle()
     expect(mutate).toHaveBeenLastCalledWith([{ op: 'set', path: ['fast'], value: true }], 3)
   })
 
-  it('pins a top GPT capabilities group for GPT-sourced search, image generation, and read-only compaction', async () => {
+  it('keeps web_search and codex_connect_image_generate under Web & extensions with source badges and no fake GPT group', async () => {
     const gptTools: PresetToolEntry[] = [
       ...registered,
       { name: 'web_search', description: 'Search the web', conditional: false, replacements: [] },
@@ -410,29 +417,27 @@ describe('prompt overrides, runtime settings, and read-only preset definition vi
       },
     )
     const ui = editor([], managerFor(vi.fn(async (id: string) => ({ ok: true, value: inventory(id, gptTools) }))), caps)
-    let tree = await ui.ready()
-    const groups = elements(tree, node => typeof node.props?.['data-tool-group'] === 'string')
-    expect(groups[0]?.props['data-tool-group']).toBe('gpt')
-    const gptGroup = groups[0]!
-    expect(element(gptGroup, node => node.props?.['data-tool-name'] === 'web_search')).toBeDefined()
-    expect(element(gptGroup, node => node.props?.['data-tool-name'] === 'codex_connect_image_generate')).toBeDefined()
-    expect(element(gptGroup, node => node.props?.['data-gpt-capability'] === 'compaction')).toBeDefined()
-    expect(element(gptGroup, node => node.props?.['data-tone'] === 'gpt' && node.props.children === 'toolPolicyGptDualSearch')).toBeDefined()
-    expect(element(gptGroup, node => node.props?.['data-tone'] === 'gpt' && node.props.children === 'GPT-Image-2.6 Sunburst')).toBeDefined()
-    expect(element(gptGroup, node => node.props?.['data-tone'] === 'gpt' && node.props.children === 'toolPolicyGptCompactionBadge')).toBeDefined()
-    expect(actionGroup(gptGroup, '/compact')).toBeUndefined()
+    const tree = await ui.ready()
+    expect(element(tree, node => node.props?.['data-tool-group'] === 'gpt')).toBeUndefined()
+    const otherGroup = element(tree, node => node.props?.['data-tool-group'] === 'other')
+    expect(element(otherGroup, node => node.props?.['data-tool-name'] === 'web_search')).toBeDefined()
+    expect(element(otherGroup, node => node.props?.['data-tool-name'] === 'codex_connect_image_generate')).toBeDefined()
+    expect(element(otherGroup, node => node.props?.['data-tone'] === 'gpt' && node.props.children === 'toolPolicyGptDualSearch')).toBeDefined()
+    expect(element(otherGroup, node => node.props?.['data-tone'] === 'gpt' && node.props.children === 'toolPolicyGptCodexSearch · GPT-Image-2.6 Sunburst')).toBeDefined()
 
     hooks.values = []; hooks.cursor = 0; hooks.effects = []
-    const uiDefaultImage = editor(
+    const uiCodexOnlySearch = editor(
       [],
       managerFor(vi.fn(async (id: string) => ({ ok: true, value: inventory(id, gptTools) }))),
       resolveGptCapabilities(
-        { hostedWebSearchEnabled: true, remoteCompactionEnabled: true },
-        { status: 'ready', writable: true, imageGenerationEnabled: true, imageModelHint: '' },
+        { hostedWebSearchEnabled: false, remoteCompactionEnabled: true },
+        { status: 'ready', writable: true, searchEnabled: true, imageGenerationEnabled: true, imageModelHint: '' },
       ),
     )
-    const treeDefaultImage = await uiDefaultImage.ready()
-    expect(element(treeDefaultImage, node => node.props?.['data-tone'] === 'gpt' && node.props.children === 'GPT-Image-2.6 Sunburst')).toBeDefined()
+    const treeCodexOnlySearch = await uiCodexOnlySearch.ready()
+    expect(element(treeCodexOnlySearch, node => node.props?.['data-tool-group'] === 'gpt')).toBeUndefined()
+    expect(element(treeCodexOnlySearch, node => node.props?.['data-tone'] === 'gpt' && node.props.children === 'toolPolicyGptCodexSearch')).toBeDefined()
+    expect(element(treeCodexOnlySearch, node => node.props?.['data-tone'] === 'gpt' && node.props.children === 'toolPolicyGptCodexSearch · GPT-Image-2.6 Sunburst')).toBeDefined()
 
     hooks.values = []; hooks.cursor = 0; hooks.effects = []
     const uiImage2 = editor(
@@ -444,19 +449,7 @@ describe('prompt overrides, runtime settings, and read-only preset definition vi
       ),
     )
     const treeImage2 = await uiImage2.ready()
-    expect(element(treeImage2, node => node.props?.['data-tone'] === 'gpt' && node.props.children === 'GPT-Image-2')).toBeDefined()
-
-    hooks.values = []; hooks.cursor = 0; hooks.effects = []
-    tree = await ui.ready()
-
-    labelled(tree, 'toolPolicySearch').props.onChange({ target: { value: 'compact' } })
-    tree = ui.render()
-    expect(element(tree, node => node.props?.['data-gpt-capability'] === 'compaction')).toBeDefined()
-
-    labelled(tree, 'toolPolicySearch').props.onChange({ target: { value: '' } })
-    filterButton(tree, 'modified').props.onClick()
-    tree = ui.render()
-    expect(element(tree, node => node.props?.['data-gpt-capability'] === 'compaction')).toBeUndefined()
+    expect(element(treeImage2, node => node.props?.['data-tone'] === 'gpt' && node.props.children === 'toolPolicyGptCodexSearch · GPT-Image-2')).toBeDefined()
 
     hooks.values = []; hooks.cursor = 0; hooks.effects = []
     const nonGptTools: PresetToolEntry[] = [
@@ -470,7 +463,65 @@ describe('prompt overrides, runtime settings, and read-only preset definition vi
     const uiOff = editor([], managerFor(vi.fn(async (id: string) => ({ ok: true, value: inventory(id, nonGptTools) }))), offCaps)
     const treeOff = await uiOff.ready()
     expect(element(treeOff, node => node.props?.['data-tool-group'] === 'gpt')).toBeUndefined()
-    const otherGroup = element(treeOff, node => node.props?.['data-tool-group'] === 'other')
-    expect(element(otherGroup, node => node.props?.['data-tool-name'] === 'web_search')).toBeDefined()
+    const offOtherGroup = element(treeOff, node => node.props?.['data-tool-group'] === 'other')
+    expect(element(offOtherGroup, node => node.props?.['data-tool-name'] === 'web_search')).toBeDefined()
+    expect(element(offOtherGroup, node => node.props?.['data-tone'] === 'gpt')).toBeUndefined()
+  })
+
+  it('toggles global Codex Connect capability registrations inside Global settings and reports unavailable or failed states cleanly', async () => {
+    const setSearchEnabled = vi.fn(async () => {})
+    const setImageGenerationEnabled = vi.fn(async () => {})
+    const onImageRegistrationChanged = vi.fn()
+    const connectScope = {
+      getSnapshot: () => ({ status: 'ready', writable: true, searchEnabled: true, searchModel: 'gpt-5.6-sol', imageGenerationEnabled: false, imageModelHint: '' }),
+      subscribe: () => () => {},
+      setModelOverride: async () => {},
+      setSearchEnabled,
+      setImageGenerationEnabled,
+    }
+    const renderGlobal = (patch: Record<string, unknown> = {}) => {
+      hooks.cursor = 0
+      return RuntimeSettingsEditor({
+        active: true,
+        useSettings: (select: (v: unknown) => unknown) => select({ status: 'ready', writable: true, revision: 3, value: { hostedWebSearchEnabled: false, remoteCompactionEnabled: true }, base: {} }),
+        saveSettings: async () => {},
+        connectScope,
+        connectSnapshot: connectScope.getSnapshot(),
+        onImageRegistrationChanged,
+        t: (key: string) => key,
+        ...patch,
+      } as any)
+    }
+
+    let tree = renderGlobal()
+    expect(element(tree, node => node.props?.['data-global-capability'] === 'web_search')).toBeDefined()
+    expect(element(tree, node => node.props?.['data-global-capability'] === 'codex_connect_image_generate')).toBeDefined()
+    expect(element(tree, node => node.type === 'span' && node.props.children === 'capabilitySearchNoteAll')).toBeDefined()
+    labelled(tree, 'capabilitySearchTitle').props.onChange({ target: { checked: false } })
+    await settle()
+    expect(setSearchEnabled).toHaveBeenCalledWith(false)
+    expect(onImageRegistrationChanged).not.toHaveBeenCalled()
+
+    tree = renderGlobal()
+    labelled(tree, 'capabilityImageTitle').props.onChange({ target: { checked: true } })
+    await settle()
+    expect(setImageGenerationEnabled).toHaveBeenCalledWith(true)
+    expect(onImageRegistrationChanged).toHaveBeenCalledOnce()
+
+    hooks.values = []; hooks.cursor = 0
+    const unavailableTree = renderGlobal({ connectScope: undefined, connectSnapshot: { status: 'unavailable', writable: false } })
+    const collapsed = element(unavailableTree, node => node.type === 'details' && node.props?.['data-collapsed'] === 'true')
+    expect(collapsed).toBeDefined()
+    expect(element(unavailableTree, node => node.type === 'span' && node.props.children === 'capabilitiesConnectCollapsedTitle')).toBeDefined()
+    expect(elements(unavailableTree, node => node.type === 'span' && node.props.children === 'capabilityUnavailable')).toHaveLength(0)
+    expect(elements(unavailableTree, node => node.props?.['data-global-capability'] !== undefined)).toHaveLength(0)
+
+    hooks.values = []; hooks.cursor = 0
+    setSearchEnabled.mockRejectedValueOnce(new Error('rejected'))
+    const failingTree = renderGlobal()
+    labelled(failingTree, 'capabilitySearchTitle').props.onChange({ target: { checked: false } })
+    await settle()
+    const errorTree = renderGlobal()
+    expect(element(errorTree, node => node.props?.role === 'alert').props.children).toBe('capabilityWriteFailed')
   })
 })

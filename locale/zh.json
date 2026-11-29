@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Codex 编码模式",
-    "description": "为 DeepSeek Harness 提供可自定义提示词的 Codex 预设、终端与补丁工具和 Responses 请求增强。"
+    "description": "省 token（工具延迟加载 + 混合批量读写），含 Codex 混合预设，任意预设可改工具和提示词；支持快捷调上下文 / Fast / 压缩；搭配 Codex Connect 可把订阅搜索、生图和子代理分享给所有模型用；支持官 key 开 Pro mode。"
   }
 }

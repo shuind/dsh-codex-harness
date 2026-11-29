@@ -1,7 +1,7 @@
 /** Pure Responses wire transformations for hosted search, custom `apply_patch`, and compaction items. */
 
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
-import { isGptModel } from '../contracts/settings.ts'
+import { isGptModel, supportsApiProMode } from '../contracts/settings.ts'
 import { APPLY_PATCH_DESCRIPTION, APPLY_PATCH_GRAMMAR } from '../tools/patch.ts'
 import {
   REMOTE_COMPACTION_OPEN,
@@ -17,6 +17,10 @@ export type { JsonObject }
 export interface CodexRequestWireOptions {
   /** Provider-facing request option preserved by older DSH LLM adapters. */
   serviceTier?: string
+  /** Optional Responses reasoning mode override (e.g. 'pro' for GPT-5.6/6+). */
+  reasoningMode?: 'standard' | 'pro'
+  /** Enable background+stream resilient execution on the official OpenAI Responses API. */
+  backgroundStream?: boolean
   /** Whether local web_search should become the hosted Responses tool. */
   hostedWebSearch?: boolean
   /** Whether apply_patch should use the Responses custom grammar tool. */
@@ -255,7 +259,34 @@ export function hasRemoteCompaction(
   return body.input.some(item => trustedMarkerInInputItem(item, trustedCheckpoints) !== undefined)
 }
 
+function withEncryptedReasoningInclude(include: unknown): unknown[] {
+  if (!Array.isArray(include)) return ['reasoning.encrypted_content']
+  return include.includes('reasoning.encrypted_content')
+    ? include
+    : [...include, 'reasoning.encrypted_content']
+}
+
 export function applyRequestWireOptions(body: JsonObject, options: CodexRequestWireOptions): JsonObject {
-  if (options.serviceTier === undefined || !isGptModel(body.model) || body.service_tier !== undefined) return body
-  return { ...body, service_tier: options.serviceTier }
+  let next = body
+  if (options.serviceTier !== undefined && isGptModel(next.model) && next.service_tier === undefined) {
+    next = { ...next, service_tier: options.serviceTier }
+  }
+  if (options.reasoningMode === 'pro' && supportsApiProMode(next.model)) {
+    const existing = typeof next.reasoning === 'object' && next.reasoning !== null && !Array.isArray(next.reasoning)
+      ? next.reasoning as JsonObject
+      : undefined
+    if (existing?.mode === undefined) {
+      const reasoning: JsonObject = {
+        ...existing,
+        mode: 'pro',
+        ...(existing?.summary === undefined ? { summary: 'auto' } : {}),
+      }
+      next = {
+        ...next,
+        reasoning,
+        include: withEncryptedReasoningInclude(next.include),
+      }
+    }
+  }
+  return next
 }

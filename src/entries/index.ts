@@ -21,9 +21,15 @@ import {
   readHostSettings,
 } from '../contracts/settings.ts'
 import type { CodexSettings } from '../contracts/settings.ts'
-import { CODEX_CONTEXT_MAX, OPENAI_CODEX_MODEL_LIMITS } from '../contracts/ui-contracts.ts'
+import {
+  CODEX_CONTEXT_MAX,
+  isOfficialOpenAiApiRoute,
+  OPENAI_CODEX_MODEL_LIMITS,
+} from '../contracts/ui-contracts.ts'
+import type { LlmProvidersMap } from '../contracts/ui-contracts.ts'
 import { hasPresetPromptOverride } from '../policy/tool-capabilities.ts'
 import { registerCodexActivityProjection } from '../presets/activity.ts'
+import { proModeStoreFor } from '../presets/pro-mode-store.ts'
 import {
   applyCodexPresentationSettings,
   applyCodexRequestSettings,
@@ -50,6 +56,7 @@ import {
 } from '../tools/exec-plan-tools.ts'
 import type { CodexExecAndPlanOptions } from '../tools/exec-plan-tools.ts'
 import { registerPatchTool } from '../tools/patch-tool.ts'
+import { installCodexSubagent } from '../tools/codex-subagent.ts'
 import { installGlobalCompactCommand } from './compact-command.ts'
 import { codexCompactionMode, withExplicitLocalCompactionInstruction } from './compaction.ts'
 
@@ -194,6 +201,7 @@ export function apply(ctx: Context, config: Config = {}): void {
     // Native presets reject host services in their isolated composition.
     installPresetEditor(ctx)
     installGlobalCompactCommand(ctx)
+    installCodexSubagent(ctx, codexSettings.current)
     // The generic pi-ai plugin remains the owner of provider routes. This
     // layer adds only request metadata and remote-first transport behavior.
     watchConfiguredGptModels(ctx)
@@ -208,13 +216,27 @@ export function apply(ctx: Context, config: Config = {}): void {
       if (agent !== null && typeof agent === 'object') lastRequestByAgent.set(agent, updated)
       return updated
     })
+    const proModeStore = proModeStoreFor(ctx)
     if (typeof (ctx as unknown as { effect?: unknown }).effect === 'function') {
       const disposeHostedWebSearch = installHostedWebSearch()
-      ctx.effect(() => disposeHostedWebSearch, 'codex: Responses transport wrapper')
+      ctx.effect(() => () => {
+        disposeHostedWebSearch()
+        proModeStore.clear()
+      }, 'codex: Responses transport wrapper')
     }
     ctx.on('llm/stream', ((options: any, next: any) => {
       const settings = codexSettings.current()
       const isCodexConnect = options.provider === 'openai-codex'
+      const sessionId = typeof options.sessionId === 'string'
+        ? options.sessionId
+        : options.sessionId !== undefined && options.sessionId !== null
+          ? String(options.sessionId)
+          : undefined
+      const llmProviders = readHostSettings<{ providers?: LlmProvidersMap }>(ctx, 'llm-pi-ai')?.providers
+      const proModeEnabled = options.purpose === undefined
+        && !isCodexConnect
+        && isOfficialOpenAiApiRoute(options.provider, options.model, llmProviders)
+        && proModeStore.get(sessionId)
       const contextWindow = options.contextWindow ?? (isCodexConnect ? undefined : settings.contextWindow)
       const modelMax = typeof options.model === 'string'
         ? OPENAI_CODEX_MODEL_LIMITS[options.model]?.maxTokens
@@ -264,6 +286,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         return repairLegacyPiAiContextOverflow(
           hostedWebSearchStream(next, {
             ...serviceTier === undefined ? {} : { serviceTier },
+            ...proModeEnabled ? { reasoningMode: 'pro' as const, backgroundStream: true } : {},
             hostedWebSearch: !isCodexConnect && resolved.hostedWebSearch && settings.hostedWebSearchEnabled,
             customApplyPatch: settings.patchToolEnabled,
             ...trustedCheckpoints === undefined ? {} : { trustedCheckpoints },

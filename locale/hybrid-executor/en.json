@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Codex Hybrid Executor",
-    "description": "Asymmetric tool executor keeping direct Codex tools natively on the wire while routing read/search tools through run_code SDK batching and progressive deferLoading activation."
+    "description": "Hybrid tool executor: interactive tools stay direct, read/search tools batch through run_code, with on-demand deferred activation."
   }
 }

@@ -7,6 +7,46 @@ export const PRESET_EDITOR_SERVICE = 'codexPresetEditor'
 
 export const presetIdSchema = z.string().min(1).max(256)
 
+export const proModeSessionIdSchema = z.string().min(1).max(256)
+
+export const proModeSetInputSchema = z.object({
+  sessionId: proModeSessionIdSchema,
+  enabled: z.boolean(),
+})
+
+export const proModeStateSchema = z.object({
+  enabled: z.boolean(),
+})
+
+export const harnessUpdateResultSchema = z.discriminatedUnion('status', [
+  z.object({
+    status: z.literal('up-to-date'),
+    currentVersion: z.string(),
+    latestVersion: z.string(),
+  }),
+  z.object({
+    status: z.literal('update-available'),
+    currentVersion: z.string(),
+    latestVersion: z.string(),
+    releaseUrl: z.string(),
+  }),
+  z.object({
+    status: z.literal('unavailable'),
+    currentVersion: z.string(),
+    reason: z.enum(['invalid-current-version', 'registry-unavailable', 'invalid-registry-response']),
+  }),
+])
+
+export const codexSubagentModelsSchema = z.object({
+  available: z.boolean(),
+  models: z.array(z.object({
+    id: z.string(),
+    name: z.string(),
+    efforts: z.array(z.string()),
+    defaultEffort: z.string().optional(),
+  })),
+})
+
 export const presetCatalogSchema = z.object({
   presets: z.array(z.object({
     id: z.string(),
@@ -99,6 +139,10 @@ export function buildPresetEditorDescriptors(): readonly InvocationDescriptor[] 
     descriptor('tools', 'id', presetIdSchema, presetToolCatalogSchema),
     descriptor('prompts', 'id', presetIdSchema, presetPromptCatalogSchema),
     descriptor('read', 'id', presetIdSchema, presetDefinitionSchema),
+    descriptor('proModeGet', 'sessionId', proModeSessionIdSchema, proModeStateSchema),
+    descriptor('proModeSet', 'input', proModeSetInputSchema, proModeStateSchema),
+    descriptor('updateCheck', undefined, z.unknown(), harnessUpdateResultSchema),
+    descriptor('codexSubagentModels', undefined, z.unknown(), codexSubagentModelsSchema),
   ]
 }
 

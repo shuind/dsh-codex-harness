@@ -19,11 +19,27 @@ function pad(indent: number): string {
   return '  '.repeat(indent)
 }
 
-function docLines(description: unknown, indent: number): string[] {
-  if (typeof description !== 'string' || description.length === 0) return []
-  const collapsed = description.replace(/\s+/gu, ' ').trim()
-  if (collapsed.length === 0) return []
-  return [`${pad(indent)}/** ${collapsed.replaceAll('*/', String.raw`*\/`)} */`]
+const READ_DEFAULT_LIMIT_PATTERN = /\bDefaults to (\d+)\b/i
+const ALREADY_HAS_UPPER_BOUND = /<=|≤|at most|less than or equal|hard max/i
+
+function propertyConstraintHint(node: JsonSchemaNode, toolName?: string, propName?: string): string | undefined {
+  if (toolName === 'read' && propName === 'limit') {
+    const desc = typeof node.description === 'string' ? node.description : ''
+    if (!ALREADY_HAS_UPPER_BOUND.test(desc)) {
+      const match = READ_DEFAULT_LIMIT_PATTERN.exec(desc)
+      if (match?.[1] !== undefined) return `Hard max: <= ${match[1]} (paginate with offset)`
+    }
+  }
+  return undefined
+}
+
+function docLines(description: unknown, indent: number, hint?: string): string[] {
+  const base = typeof description === 'string' ? description.replace(/\s+/gu, ' ').trim() : ''
+  const combined = base && hint
+    ? `${base.endsWith('.') ? base : `${base}.`} ${hint}.`
+    : base || (hint ? `${hint}.` : '')
+  if (combined.length === 0) return []
+  return [`${pad(indent)}/** ${combined.replaceAll('*/', String.raw`*\/`)} */`]
 }
 
 function renderScalar(node: JsonSchemaNode, type: string): string {
@@ -39,7 +55,7 @@ function containsUnion(text: string): boolean {
   return text.includes(' | ')
 }
 
-function renderObjectNode(node: JsonSchemaNode, indent: number): string {
+function renderObjectNode(node: JsonSchemaNode, indent: number, toolName?: string): string {
   const properties = node.properties ?? {}
   const required = new Set(node.required ?? [])
   const keys = Object.keys(properties).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
@@ -47,7 +63,7 @@ function renderObjectNode(node: JsonSchemaNode, indent: number): string {
   for (const key of keys) {
     const child = properties[key]
     if (child === undefined) continue
-    lines.push(...docLines(child.description, indent + 1))
+    lines.push(...docLines(child.description, indent + 1, propertyConstraintHint(child, toolName, key)))
     const optional = required.has(key) ? '' : '?'
     lines.push(`${pad(indent + 1)}${renderKey(key)}${optional}: ${renderNode(child, indent + 1)};`)
   }
@@ -58,7 +74,7 @@ function renderObjectNode(node: JsonSchemaNode, indent: number): string {
   return `{\n${lines.join('\n')}\n${pad(indent)}}`
 }
 
-function renderNode(node: JsonSchemaNode, indent: number): string {
+function renderNode(node: JsonSchemaNode, indent: number, toolName?: string): string {
   if (Array.isArray(node.oneOf) && node.oneOf.length > 0) {
     return node.oneOf.map(branch => renderNode(branch, indent)).join(' | ')
   }
@@ -66,7 +82,7 @@ function renderNode(node: JsonSchemaNode, indent: number): string {
     case undefined:
       return 'JsonValue'
     case 'object':
-      return renderObjectNode(node, indent)
+      return renderObjectNode(node, indent, toolName)
     case 'array': {
       const itemText = node.items === undefined ? 'JsonValue' : renderNode(node.items, indent)
       return containsUnion(itemText) ? `(${itemText})[]` : `${itemText}[]`
@@ -83,10 +99,10 @@ function renderNode(node: JsonSchemaNode, indent: number): string {
 }
 
 /** Render one supported JSON Schema node to TypeScript, degrading invalid schemas safely. */
-export function jsonSchemaToTs(schema: unknown, indent = 0): string {
+export function jsonSchemaToTs(schema: unknown, indent = 0, toolName?: string): string {
   try {
     assertSupportedJsonSchema(schema)
-    return renderNode(schema, indent)
+    return renderNode(schema, indent, toolName)
   } catch {
     return 'unknown'
   }
@@ -186,7 +202,7 @@ export function renderHybridToolsSdk(
   const outputMembers: string[] = []
   for (const schema of sorted) {
     argsMembers.push(...docLines(schema.description, 1))
-    argsMembers.push(`${pad(1)}${renderKey(schema.name)}: ${jsonSchemaToTs(schema.parameters, 1)};`)
+    argsMembers.push(`${pad(1)}${renderKey(schema.name)}: ${jsonSchemaToTs(schema.parameters, 1, schema.name)};`)
     outputMembers.push(`${pad(1)}${renderKey(schema.name)}: ${jsonSchemaToTs(schema.output, 1)};`)
   }
 

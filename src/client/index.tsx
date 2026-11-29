@@ -1,6 +1,6 @@
 /** Browser controls, /compact decorator, and live activity line for Codex Harness. */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
@@ -12,19 +12,17 @@ import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type { TypertClientRemote } from '@deepseek-ai/dsh-typert-protocol'
 import { OPENAI_CODEX_PROVIDER } from '../contracts/ui-contracts.ts'
 import type {
-  CodexActivity,
-  CodexConnectScope,
-  CodexConnectSnapshot,
-  ModelDirectorySnapshot,
-  ModelDirectoryStore,
+  CodexActivity, CodexConnectScope, CodexConnectSnapshot, LlmProvidersScope, ModelDirectorySnapshot, ModelDirectoryStore,
 } from '../contracts/ui-contracts.ts'
+import { HarnessUpdateStore, harnessUpdateNoticeKey } from '../contracts/update.ts'
+import type { HarnessUpdateSnapshot } from '../contracts/update.ts'
 import { modelActivity, sameModelActivity } from './activity.ts'
 import presetEditorRemote from '../contracts/preset-editor-schema.ts'
 import { toolPolicyEn, toolPolicyZh } from './tool-policy.tsx'
-import { ContextWindowControl, isGptModelName, pillStyle, useModelDirectory } from './preset-manager.tsx'
+import { ContextWindowControl, isGptModelName, isProModeEligible, pillStyle, ProModeControl, useModelDirectory } from './preset-manager.tsx'
 import type { PresetClientRemote, PresetManagerActions } from './preset-manager.tsx'
-export { ContextWindowControl }
-export type { CodexConnectScope, CodexConnectSnapshot, ModelDirectorySnapshot, ModelDirectoryStore }
+export { ContextWindowControl, isProModeEligible, ProModeControl }
+export type { CodexConnectScope, CodexConnectSnapshot, HarnessUpdateSnapshot, ModelDirectorySnapshot, ModelDirectoryStore }
 
 interface CompactCommandOption {
   id: string
@@ -76,6 +74,7 @@ const FAST_FALLBACK_SLOT = 'conversation.input.right' as const
 export interface CodexSettings {
   fast: boolean
   fastModeControlEnabled: boolean
+  proModeControlEnabled: boolean
   contextWindowControlEnabled: boolean
   contextWindow?: number
   persona?: string
@@ -89,6 +88,10 @@ export interface CodexSettings {
   hostedWebSearchEnabled: boolean
   remoteCompactionEnabled: boolean
   activityIndicatorEnabled: boolean
+  codexSubagentEnabled?: boolean
+  codexSubagentModel?: string
+  codexSubagentEffort?: string
+  codexSubagentPreset?: string
 }
 
 /** Observable ConfigForms settings snapshot shared with the desktop adapter. */
@@ -110,24 +113,28 @@ const en = {
   ...toolPolicyEn,
   fast: 'Fast mode',
   fastModeControl: 'Show fast mode control',
+  proModeControl: 'Show API Pro mode control',
   contextWindowControl: 'Show context window control',
   fastOn: 'Fast mode on (priority tier)',
   fastOff: 'Fast mode off',
   fastStateOn: 'On',
   fastStateOff: 'Off',
+  pro: 'Pro',
+  proOn: 'Pro mode on',
+  proOff: 'Pro mode off',
   contextSize: 'Context size',
   contextShortDefault: 'Ctx',
   contextDefaultOption: 'Default',
   contextCustomPlaceholder: '≥16k (e.g. 64)',
   contextApply: 'Set',
   compactRemote: 'Remote compaction',
-  compactRemoteHint: 'Use the provider remote compaction endpoint first.',
-  compactLocal: 'Local compaction',
-  compactLocalHint: 'Use the DSH text-summary compaction engine directly.',
+  compactRemoteHint: 'Use provider remote compaction first.',
+  compactLocal: 'Model summary',
+  compactLocalHint: 'Compact context with a model summary.',
   capabilityActivity: 'Activity indicator',
   promptDiscard: 'Discard',
   promptSaving: 'Saving...',
-  promptReadOnly: 'This settings document is read-only.',
+  promptReadOnly: 'Settings are read-only.',
   activityCompacting: 'Compacting context...',
   activityRequestingModel: 'Requesting model...',
   activityModelReply: 'Model replying...',
@@ -136,25 +143,29 @@ const en = {
 const zh: Record<keyof typeof en, string> = {
   ...toolPolicyZh,
   fastModeControl: '显示快速模式开关',
+  proModeControl: '显示 API Pro 模式开关',
   contextWindowControl: '显示上下文大小快捷按钮',
   fast: '快速模式',
   fastOn: '快速模式已开启（优先通道）',
   fastOff: '快速模式已关闭',
   fastStateOn: '开',
   fastStateOff: '关',
+  pro: 'Pro',
+  proOn: 'Pro 模式已开启',
+  proOff: 'Pro 模式已关闭',
   contextSize: '上下文大小',
   contextShortDefault: '上下文',
   contextDefaultOption: '默认',
   contextCustomPlaceholder: '≥16k (如 64)',
   contextApply: '确定',
   compactRemote: '远程压缩',
-  compactRemoteHint: '优先使用提供商的远程压缩端点。',
-  compactLocal: '本地压缩',
-  compactLocalHint: '直接使用 DSH 文本摘要压缩引擎。',
+  compactRemoteHint: '优先使用服务端远程压缩。',
+  compactLocal: '模型摘要',
+  compactLocalHint: '使用模型摘要压缩上下文。',
   capabilityActivity: '活动状态',
   promptDiscard: '放弃',
   promptSaving: '保存中...',
-  promptReadOnly: '当前设置文件为只读。',
+  promptReadOnly: '当前设置为只读。',
   activityCompacting: '正在压缩上下文...',
   activityRequestingModel: '请求中...',
   activityModelReply: '回复中...',
@@ -184,8 +195,10 @@ export interface InputSettingsControlInjected {
   setSetting: (field: string, value: unknown) => Promise<void>
   unsetSetting: (field: string) => Promise<void>
   presetManager: PresetManagerActions
+  injectedSessionId?: string | undefined
   modelDirectory?: ModelDirectoryStore | undefined
   getCodexConnectScope?: (() => CodexConnectScope | undefined) | undefined
+  getLlmProvidersScope?: (() => LlmProvidersScope | undefined) | undefined
 }
 
 type InputRightProps = Pick<PropsRuntime<'conversation.input.right'>, 'sessionId' | 'useSessions'>
@@ -207,13 +220,13 @@ export function FastModeFallback(props: InputRightProps) {
       style={pillStyle(fast, snapshot.writable !== false)}
     >
       <span>{t('fast')}</span>
-      <span style={{ color: 'var(--dsw-alias-label-secondary)', fontSize: 11 }}>{fast ? t('fastStateOn') : t('fastStateOff')}</span>
+      <span style={{ color: 'var(--dsw-alias-label-secondary)', fontSize: 12 }}>{fast ? t('fastStateOn') : t('fastStateOff')}</span>
     </button>
   )
 }
 
 export function ComposerControls(props: InputRightProps) {
-  return <><ContextWindowControl {...props} /><FastModeFallback {...props} /></>
+  return <><ContextWindowControl {...props} /><ProModeControl {...props} /><FastModeFallback {...props} /></>
 }
 
 type ActivityProps = PropsRuntime<'conversation.input.dock'>
@@ -310,17 +323,76 @@ function createPresetManager(ctx: Context): PresetManagerActions {
       ctx.effect(() => () => { void dispose() }, 'codex client: preset editor remote')
     })
   void ready.catch(() => {})
+  let boundRemote: PresetClientRemote | undefined
+  ctx.inject(['remote', 'remote.codexPresetEditor'], remoteCtx => {
+    boundRemote = (remoteCtx as unknown as { remote?: PresetClientRemote }).remote
+    return () => { boundRemote = undefined }
+  })
+  const resolveCodexPresetEditor = (): PresetClientRemote['codexPresetEditor'] | undefined => {
+    if (boundRemote !== undefined) return boundRemote.codexPresetEditor
+    const fromCtx = (ctx as unknown as { get?(key: string): unknown }).get?.('remote.codexPresetEditor')
+    if (fromCtx !== undefined) return fromCtx as PresetClientRemote['codexPresetEditor']
+    try {
+      return (remote as unknown as PresetClientRemote | undefined)?.codexPresetEditor
+    } catch {
+      return undefined
+    }
+  }
+  const safeRemote = new Proxy((remote ?? {}) as PresetClientRemote, {
+    get(target, prop, receiver) {
+      if (prop === 'codexPresetEditor') return resolveCodexPresetEditor()
+      return Reflect.get(target, prop, receiver)
+    },
+  })
   return {
-    remote: remote as unknown as PresetClientRemote,
+    remote: safeRemote,
     ready,
   }
+}
+
+export function HarnessUpdateOverlay({ updater, t }: { updater: HarnessUpdateStore } & PropsLocale<'codex'>) {
+  const snapshot = useSyncExternalStore(updater.subscribe, updater.getSnapshot, updater.getSnapshot)
+  const noticeKey = harnessUpdateNoticeKey(snapshot)
+  const visible = snapshot.status === 'update-available' && noticeKey !== undefined && snapshot.dismissedNotice !== noticeKey && snapshot.latestVersion !== undefined
+  useEffect(() => {
+    if (visible && noticeKey !== undefined) updater.markShown(noticeKey)
+  }, [visible, noticeKey, updater])
+  if (!visible || noticeKey === undefined || snapshot.latestVersion === undefined) return null
+  return (
+    <div
+      role="status"
+      aria-label={t('updateHeading')}
+      data-codex-update-overlay
+      style={{
+        position: 'absolute', top: 52, right: 18, zIndex: 30, display: 'inline-flex', alignItems: 'center', gap: 10,
+        maxWidth: 'calc(100vw - 36px)', padding: '6px 10px 6px 12px', border: '0.5px solid var(--dsw-alias-border-l2)',
+        borderRadius: 8, background: 'var(--dsw-alias-bg-module-platform, var(--dsw-alias-bg-layer-1))',
+        color: 'var(--dsw-alias-label-primary)', boxShadow: '0 4px 16px rgba(0, 0, 0, 0.14)',
+        fontSize: 12, lineHeight: '18px', whiteSpace: 'nowrap', boxSizing: 'border-box',
+      }}
+    >
+      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>Codex Harness {t('updateAvailable')} v{snapshot.latestVersion}</span>
+      {snapshot.releaseUrl && (
+        <a href={snapshot.releaseUrl} target="_blank" rel="noopener noreferrer"
+          style={{ color: 'var(--dsw-alias-brand-primary)', textDecoration: 'underline', textUnderlineOffset: 2, flexShrink: 0 }}>
+          {t('updateOpenRelease')}
+        </a>
+      )}
+      <button type="button" aria-label={t('updateDismiss')} title={t('updateDismiss')} onClick={() => updater.dismiss(noticeKey)}
+        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 20, height: 20, padding: 0, border: 0,
+          borderRadius: 4, background: 'transparent', color: 'var(--dsw-alias-label-secondary)', font: 'inherit', fontSize: 14, lineHeight: 1, cursor: 'pointer', flexShrink: 0 }}>
+        ×
+      </button>
+    </div>
+  )
 }
 
 /** Mount request controls and the plugin settings card through shared slots. */
 export interface ClientSettingsApi {
   bind(ctx: Context): CodexScope
   getCodexConnectScope?: () => CodexConnectScope | undefined
-  register(ctx: Context, settings: CodexScope, manager: PresetManagerActions): () => void
+  getLlmProvidersScope?: () => LlmProvidersScope | undefined
+  register(ctx: Context, settings: CodexScope, manager: PresetManagerActions, updateStore: HarnessUpdateStore): () => void
 }
 
 export function applyWithSettingsApi(ctx: Context, api: ClientSettingsApi): void {
@@ -358,6 +430,22 @@ export function applyWithSettingsApi(ctx: Context, api: ClientSettingsApi): void
   }), 'codex client: /compact mode picker')
   const settings = api.bind(ctx)
   const presetManager = createPresetManager(ctx)
+  const updateStore = new HarnessUpdateStore(async () => {
+    await presetManager.ready
+    const check = presetManager.remote.codexPresetEditor?.updateCheck
+    if (typeof check !== 'function') return undefined
+    const result = await check()
+    return result.ok ? result.value : undefined
+  })
+  ctx.effect(() => {
+    let active = true
+    void presetManager.ready.then(() => {
+      if (active && typeof presetManager.remote.codexPresetEditor?.updateCheck === 'function') {
+        void updateStore.refresh()
+      }
+    }).catch(() => {})
+    return () => { active = false; updateStore.dispose() }
+  }, 'codex client: update checker')
   const injected = () => ({
     hooks: { settings },
     setSetting: (field: string, value: unknown) => settings.set(field, value),
@@ -371,7 +459,9 @@ export function applyWithSettingsApi(ctx: Context, api: ClientSettingsApi): void
     locale: NS,
     inject: (sessionId?: unknown) => ({
       ...injected(),
+      injectedSessionId: typeof sessionId === 'string' ? sessionId : sessionId !== undefined && sessionId !== null ? String(sessionId) : undefined,
       getCodexConnectScope: api.getCodexConnectScope,
+      getLlmProvidersScope: api.getLlmProvidersScope,
       modelDirectory: sessionId === undefined
         ? undefined
         : ((ctx as unknown as { get(key: string): ModelDirectoriesService | undefined }).get('modelDirectories'))?.directoryFor(sessionId)?.store,
@@ -384,8 +474,18 @@ export function applyWithSettingsApi(ctx: Context, api: ClientSettingsApi): void
     locale: NS,
     inject: injected,
   }, ActivityLine))
+  if (typeof (ctx.slots as { spec?(name: string): unknown }).spec !== 'function'
+    || (ctx.slots as { spec(name: string): unknown }).spec('shell.overlay') !== undefined) {
+    ctx.slots.inject('shell.overlay' as never, () => ctx.slots.register({
+      name: 'shell.overlay' as never,
+      id: 'codex-harness-update',
+      order: 45,
+      locale: NS,
+      inject: () => ({ updater: updateStore }),
+    } as never, HarnessUpdateOverlay as never))
+  }
   ctx.inject(
     ['remote', 'remote.codexPresetEditor'],
-    settingsCtx => api.register(settingsCtx, settings, presetManager),
+    settingsCtx => api.register(settingsCtx, settings, presetManager, updateStore),
   )
 }
