@@ -1,4 +1,6 @@
-import { resolve } from 'node:path'
+import { existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
@@ -7,8 +9,21 @@ import {
   wrapResilientBackgroundSseResponse,
 } from '../../src/responses/background-stream.ts'
 
+function resolvePiAiResponsesShared(): string {
+  const requireFromHere = createRequire(import.meta.url)
+  let current = dirname(requireFromHere.resolve('@deepseek-ai/dsh-llm-pi-ai'))
+  for (let depth = 0; depth < 8; depth += 1) {
+    const candidate = join(current, 'node_modules/@earendil-works/pi-ai/dist/api/openai-responses-shared.js')
+    if (existsSync(candidate)) return candidate
+    const parent = dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+  throw new Error('Unable to locate @earendil-works/pi-ai/dist/api/openai-responses-shared.js')
+}
+
 const { processResponsesStream } = await import(
-  /* @vite-ignore */ pathToFileURL(resolve('node_modules/@earendil-works/pi-ai/dist/api/openai-responses-shared.js')).href
+  /* @vite-ignore */ pathToFileURL(resolvePiAiResponsesShared()).href
 ) as {
   processResponsesStream: (
     openaiStream: AsyncIterable<Record<string, unknown>>,
