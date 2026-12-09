@@ -8,6 +8,14 @@
 
 适配 DeepSeek Harness `0.2.2-rc.1`–`0.2.2-rc.5`。
 
+## Freehand 极简模式
+
+灵感源自微软亚洲研究院等机构论文 [*Freehand: The Bitter Lesson Comes to Agent Harnesses*](https://arxiv.org/abs/2612.02442)（[microsoft/FreeHand](https://github.com/microsoft/FreeHand)）：去掉预设系统提示词与冗余工具，只给前沿模型一个极简 Shell（Windows `pwsh` / Linux & macOS `bash`），由模型自主决策。
+
+本插件内置 `Freehand 极简模式` 预设（保留 DSH 原生沙箱与审批），**实测 Freehand 无损**，推荐搭配前沿强模型使用。
+
+![Freehand 论文基准对比](assets/freehand-paper-benchmarks.png)
+
 ## 界面预览
 
 | 预设方案 | 全局设置 |
