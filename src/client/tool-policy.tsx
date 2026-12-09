@@ -124,6 +124,7 @@ export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gp
   const [subMode, setSubMode] = useState<ToolPolicySubMode>(mode === 'prompts' || mode === 'definition' ? mode : 'tools')
   const prevMode = useRef(mode)
   const modeChanged = prevMode.current !== mode
+  const reactivated = prevMode.current === 'inactive' && mode !== 'inactive'
   prevMode.current = mode
   const activeSub: ToolPolicySubMode = modeChanged && (mode === 'tools' || mode === 'prompts' || mode === 'definition') ? mode : subMode
   const [drafts, setDrafts] = useState<PresetDrafts>(() => new Map())
@@ -141,19 +142,30 @@ export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gp
     if (subMode !== activeSub) setSubMode(activeSub)
   }, [activeSub])
 
-  function loadCatalog(refresh = false): void {
+  function loadCatalog(refresh = false, silent = false): void {
     const ticket = ++catalogRequest.current
     if (presetManager === undefined) { setCatalogState('error'); return }
-    setCatalogState('loading')
+    if (!silent) setCatalogState('loading')
     void requestPresetCatalog(presetManager, refresh).then(value => {
       if (alive.current && ticket === catalogRequest.current) { setCatalog(value); setCatalogState('ready') }
-    }).catch(() => { if (alive.current && ticket === catalogRequest.current) setCatalogState('error') })
+    }).catch(() => {
+      if (alive.current && ticket === catalogRequest.current && !silent) setCatalogState('error')
+    })
   }
-  useEffect(() => { alive.current = true; loadCatalog(); return () => { alive.current = false; catalogRequest.current++; toolsRequest.current++; promptsRequest.current++ } }, [presetManager])
+  useEffect(() => {
+    alive.current = true
+    const hasCached = presetManager !== undefined && cachedPresetCatalog(presetManager) !== undefined
+    loadCatalog(hasCached, hasCached)
+    return () => { alive.current = false; catalogRequest.current++; toolsRequest.current++; promptsRequest.current++ }
+  }, [presetManager])
+  useEffect(() => {
+    if (reactivated && presetManager !== undefined) loadCatalog(true, catalog !== undefined)
+  }, [reactivated, presetManager])
 
   const acceptedRules = snapshot.value?.rules ?? []
   const ids = [...new Set([...(catalog?.presets.map(preset => preset.id) ?? []), ...acceptedRules.map(rule => rule.preset), ...drafts.keys()])].filter(id => id.trim())
-  const selectedId = selection ?? ids[0] ?? ''
+  const defaultId = catalog?.presets.find(preset => preset.isDefault)?.id
+  const selectedId = selection ?? (defaultId !== undefined && ids.includes(defaultId) ? defaultId : ids[0]) ?? ''
   const currentDraft = drafts.get(selectedId)
   const currentRules = currentDraft?.rules ?? presetRules(acceptedRules, selectedId)
   const rule = currentRules[0]
@@ -407,7 +419,14 @@ export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gp
         <span className="codex-tool-policy-note">{t('toolPolicyPresetChoice')}</span>
         <select aria-label={t('toolPolicyPresetChoice')} value={selectedId} onChange={event => { setSelection(event.target.value); setError(''); setNotice('') }}>
           {!ids.length && <option value="">{t('toolPolicyEmpty')}</option>}
-          {ids.map(id => <option key={id} value={id} data-preset-id={id}>{catalog?.presets.find(preset => preset.id === id)?.name ?? id}{drafts.has(id) ? ` · ${t('globalPending')}` : ''}</option>)}
+          {ids.map(id => {
+            const preset = catalog?.presets.find(entry => entry.id === id)
+            const tags = [
+              ...(preset?.isDefault ? [t('toolPolicyDefaultPresetBadge')] : []),
+              ...(drafts.has(id) ? [t('globalPending')] : []),
+            ]
+            return <option key={id} value={id} data-preset-id={id}>{preset?.name ?? id}{tags.length ? ` · ${tags.join(' · ')}` : ''}</option>
+          })}
         </select>
       </label>
       <div className="codex-tool-policy-action">

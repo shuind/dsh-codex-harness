@@ -555,4 +555,46 @@ describe('prompt overrides, runtime settings, and read-only preset definition vi
     const errorTree = renderGlobal()
     expect(element(errorTree, node => node.props?.role === 'alert').props.children).toBe('capabilityWriteFailed')
   })
+
+  it('defaults the preset picker to the host default preset and follows default changes on reactivation', async () => {
+    let activeDefault = 'freehand'
+    const catalog = vi.fn(async () => ({
+      ok: true,
+      value: {
+        presets: [
+          { id: 'standard', name: 'standard', description: '', isDefault: activeDefault === 'standard' },
+          { id: 'codex-hybrid', name: 'Codex 混合模式', description: '', isDefault: activeDefault === 'codex-hybrid' },
+          { id: 'freehand', name: 'Freehand 极简模式', description: '', isDefault: activeDefault === 'freehand' },
+        ],
+        excludedCount: 0,
+      },
+    }))
+    const tools = vi.fn(async (id: string) => ({ ok: true, value: inventory(id) }))
+    const manager = managerFor(tools, catalog)
+    const ui = editor([], manager)
+
+    // Initial load selects the default preset (`freehand`), not `ids[0]` (`standard`).
+    let tree = await ui.ready()
+    const select = labelled(tree, 'toolPolicyPresetChoice')
+    expect(select.props.value).toBe('freehand')
+    const defaultOption = element(tree, node => node.type === 'option' && node.props?.['data-preset-id'] === 'freehand')
+    expect(JSON.stringify(defaultOption.props.children)).toContain('toolPolicyDefaultPresetBadge')
+
+    // Host default preset changes while panel is inactive; reactivating silently refreshes and follows it.
+    activeDefault = 'codex-hybrid'
+    expect(ui.mode('inactive')).toBeNull()
+    ui.mode('tools')
+    await settle()
+    tree = ui.render()
+    expect(labelled(tree, 'toolPolicyPresetChoice').props.value).toBe('codex-hybrid')
+
+    // Once the user explicitly chooses a preset, subsequent reactivations keep their explicit choice.
+    tree = await navigate(ui, 'standard')
+    activeDefault = 'freehand'
+    expect(ui.mode('inactive')).toBeNull()
+    ui.mode('tools')
+    await settle()
+    tree = ui.render()
+    expect(labelled(tree, 'toolPolicyPresetChoice').props.value).toBe('standard')
+  })
 })

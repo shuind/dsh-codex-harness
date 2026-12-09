@@ -1,7 +1,8 @@
 /** Minimal single-shell tool (`bash` / `pwsh`) for the Freehand preset over DSH capability seams. */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { isAbsolute, resolve as resolvePath } from 'node:path'
+import { lstatSync } from 'node:fs'
+import { isAbsolute, join as joinPath, resolve as resolvePath } from 'node:path'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 import {
   ESCALATION_TARGETS,
@@ -132,6 +133,59 @@ function toolAborted(): HarnessError {
   return error
 }
 
+/**
+ * Single-line UTF-8 I/O guard prepended to Windows PowerShell commands so
+ * non-ASCII text (Chinese, emoji, etc.) never garbles on CP936/GBK hosts.
+ * Keeps line 1 intact so PowerShell error line numbers remain accurate, and
+ * guards `[Console]` mutations in case stdio handles are detached under GUI hosts.
+ */
+export const WIN_PWSH_UTF8_PREAMBLE =
+  "$__dshUtf8 = [System.Text.UTF8Encoding]::new($false); try { [Console]::InputEncoding = $__dshUtf8 } catch {}; try { [Console]::OutputEncoding = $__dshUtf8 } catch {}; $OutputEncoding = $__dshUtf8; if ($PSVersionTable.PSVersion.Major -lt 7) { $PSDefaultParameterValues['Get-Content:Encoding'] = 'utf8'; $PSDefaultParameterValues['Select-String:Encoding'] = 'utf8' }; "
+
+/** Environment overrides ensuring Python and CLI tools default to UTF-8 on Windows. */
+export function windowsUtf8Env(baseEnv: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  return {
+    PYTHONUTF8: baseEnv.PYTHONUTF8 || '1',
+    PYTHONIOENCODING: baseEnv.PYTHONIOENCODING || 'utf-8',
+    LESSCHARSET: baseEnv.LESSCHARSET || 'utf-8',
+    ...(baseEnv.LANG ? {} : { LANG: 'C.UTF-8' }),
+  }
+}
+
+/** Prepend the single-line UTF-8 guard to a PowerShell command (idempotent). */
+export function wrapWindowsPwshCommand(command: string): string {
+  return command.startsWith(WIN_PWSH_UTF8_PREAMBLE) ? command : `${WIN_PWSH_UTF8_PREAMBLE}${command}`
+}
+
+function fileExistsSync(candidate: string): boolean {
+  try {
+    const stat = lstatSync(candidate)
+    return stat.isFile() || stat.isSymbolicLink()
+  } catch {
+    return false
+  }
+}
+
+/** Detect whether the Windows PowerShell executable resolves to PowerShell 7+ (`pwsh`) or legacy Windows PowerShell 5.1. */
+export function detectWindowsPowerShellFlavor(
+  shell: unknown,
+  env: NodeJS.ProcessEnv = process.env,
+): 'pwsh7' | 'powershell5' {
+  const pwshPath = typeof shell === 'object' && shell !== null && 'pwshPath' in shell && typeof (shell as { pwshPath?: unknown }).pwshPath === 'string'
+    ? (shell as { pwshPath: string }).pwshPath
+    : undefined
+  if (pwshPath !== undefined && pwshPath.length > 0) {
+    return /(?:^|[\\/])powershell(?:\.exe)?$/i.test(pwshPath) ? 'powershell5' : 'pwsh7'
+  }
+  const programFiles = env.ProgramFiles ?? 'C:\\Program Files'
+  if (fileExistsSync(joinPath(programFiles, 'PowerShell', '7', 'pwsh.exe'))) return 'pwsh7'
+  for (const entry of (env.PATH ?? '').split(';')) {
+    const trimmed = entry.trim().replace(/^"|"$/g, '')
+    if (trimmed.length > 0 && fileExistsSync(joinPath(trimmed, 'pwsh.exe'))) return 'pwsh7'
+  }
+  return 'powershell5'
+}
+
 /** Register the minimal platform shell (`pwsh` on Windows, `bash` on POSIX) on the current scope. */
 export function registerFreehandShellTool(ctx: Context): () => void {
   const shell = ctx.get('shell')
@@ -140,6 +194,7 @@ export function registerFreehandShellTool(ctx: Context): () => void {
 
   const isWin = process.platform === 'win32'
   const toolName = isWin ? 'pwsh' : 'bash'
+  const pwshFlavor = isWin ? detectWindowsPowerShellFlavor(shell) : undefined
   const defaultMode = shell.sandboxMode
   const escalationModes: readonly SandboxMode[] = defaultMode === undefined ? [] : ESCALATION_TARGETS
   const sandboxPolicy = defaultMode === undefined ? undefined : ctx.get('sandboxPolicy')
@@ -149,9 +204,11 @@ export function registerFreehandShellTool(ctx: Context): () => void {
 
   const definition = defineTool({
     name: toolName,
-    description: isWin
-      ? 'Run a PowerShell command and return stdout, stderr, and exit status.'
-      : 'Run a bash command and return stdout, stderr, and exit status.',
+    description: !isWin
+      ? 'Run a bash command and return stdout, stderr, and exit status.'
+      : pwshFlavor === 'powershell5'
+        ? 'Run a Windows PowerShell 5.1 command (UTF-8 I/O; no &&; write UTF-8 no-BOM via [IO.File]::WriteAllText or python).'
+        : 'Run a PowerShell 7 command (UTF-8) and return stdout, stderr, and exit status.',
     parameters: {
       command: {
         type: 'string',
@@ -268,9 +325,10 @@ export function registerFreehandShellTool(ctx: Context): () => void {
       const dshEnv = typeof shellEnv?.collect === 'function' ? shellEnv.collect(exec) : undefined
 
       const request: ShellExecRequest = {
-        command: args.command,
+        command: isWin ? wrapWindowsPwshCommand(args.command) : args.command,
         ...(workdir !== undefined ? { workdir } : {}),
         ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
+        ...(isWin ? { env: windowsUtf8Env() } : {}),
         ...(dshEnv !== undefined ? { dshEnv } : {}),
         ...(policy !== undefined ? { sandboxPolicy: policy } : {}),
         signal: exec.signal,

@@ -1,8 +1,8 @@
 {
   "name": "@shuind/dsh-codex-harness",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "packageManager": "pnpm@9.15.9",
-  "description": "Save tokens via deferred tools and hybrid batching, customize tools and prompts per preset (Codex hybrid preset included), and use quick context/Fast/compact controls; pair with Codex Connect to share subscription search, image generation, and subagents across all models; supports API Pro mode with official OpenAI keys.",
+  "description": "Save tokens via deferred tools, hybrid batching, and a zero-prompt Freehand minimal preset (single pwsh/bash shell); customize tools, prompts, and runtime-context muting per preset, with quick context/Fast/compact controls, official OpenAI API Pro mode, and shared Codex Connect search/image/subagents.",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/types/entries/index.d.ts",

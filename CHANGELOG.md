@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.7 (2026-12-09)
+
+- **预设方案选择器默认跟随当前默认预设**：
+  - 打开或切回「设置 → Codex Harness → 预设方案」时自动选中宿主当前默认预设（并在下拉项中标注「默认」），不再总是落到列表首项；未手动切换其他预设时，若在「Agent 预设」中修改默认预设也会在重新激活页面后自动跟随。
+- **Windows `pwsh` / `exec_command` UTF-8 兜底加固**：
+  - Windows 下自动注入 `PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8`、`LESSCHARSET=utf-8` 与默认 `LANG=C.UTF-8`，避免子进程在中文 Windows（CP936 / GBK）下读写 UTF-8 文件或输出中文时报错乱码。
+  - 在单行命令前置中安全固定 `[Console]::InputEncoding`、`[Console]::OutputEncoding` 与 `$OutputEncoding` 为无 BOM UTF-8（兼容无控制台句柄的桌面端进程），并在 Windows PowerShell 5.1 下自动将 `Get-Content` / `Select-String` 默认编码设为 `utf8`；同时在 Freehand `pwsh` 工具描述中精确区分 PowerShell 7 与 Windows PowerShell 5.1 方言提示。
+- **文档更新**：
+  - 在 `README.md` 补充 Freehand 论文基准对比图、`gpt-6.2-sol (xhigh)` 实测无损说明与 RSI 注记。
+
 ## 0.3.6 (2026-12-09)
 
 - **新增 `Freehand 极简模式` 预设（`preset-freehand`）**：

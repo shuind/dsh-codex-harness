@@ -31,6 +31,7 @@ import {
   withChunkId,
 } from './exec-output.ts'
 import type { ExecCommandArgs, ExecResult, WriteStdinArgs } from './exec-output.ts'
+import { windowsUtf8Env, wrapWindowsPwshCommand } from './freehand-shell.ts'
 
 export { normalizeWaitMs, renderExecResult, sanitizePipeOutput } from './exec-output.ts'
 export type { ExecCommandArgs, ExecResult, WriteStdinArgs } from './exec-output.ts'
@@ -298,11 +299,15 @@ export async function runExecCommand(
   if (args.tty === true) return runTtyCommand(ctx, args, exec, workdir, maxBytes, startedAt)
 
   const dshEnv = ctx.get('shellEnv')?.collect(exec)
+  const isWin = globalThis.process.platform === 'win32'
+  const shellService = ctx.get('shell')
+  const isWinPwsh = isWin && shellService !== undefined && typeof shellService === 'object' && 'pwshPath' in shellService
   const shellRequest: ShellExecRequest = {
-    command: args.cmd,
+    command: isWinPwsh ? wrapWindowsPwshCommand(args.cmd) : args.cmd,
     onExpiry: 'none',
     ...workdir === undefined ? {} : { workdir },
     stdoutMaxBytes: maxBytes,
+    ...isWin ? { env: windowsUtf8Env() } : {},
     ...dshEnv === undefined ? {} : { dshEnv },
     ...policy === undefined ? {} : { sandboxPolicy: policy },
   }

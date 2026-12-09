@@ -1,9 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import Tools from '@deepseek-ai/dsh-tools'
 import * as NativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import { registerFreehandShellTool, renderFreehandShellResult } from '../../src/tools/freehand-shell.ts'
+import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
+import PwshLocalExecutor from '@deepseek-ai/dsh-pwsh-local'
+import {
+  WIN_PWSH_UTF8_PREAMBLE,
+  detectWindowsPowerShellFlavor,
+  registerFreehandShellTool,
+  renderFreehandShellResult,
+  windowsUtf8Env,
+  wrapWindowsPwshCommand,
+} from '../../src/tools/freehand-shell.ts'
 
 const contexts: Context[] = []
 afterEach(async () => {
@@ -115,4 +127,54 @@ describe('minimal Freehand shell wrapper', () => {
     expect(rendered).toContain('sandbox')
     expect(rendered).toContain('[exit code: 1]')
   })
+
+  it('provides Windows UTF-8 env, idempotent PowerShell preamble, and flavor detection', () => {
+    const env = windowsUtf8Env({})
+    expect(env).toEqual({
+      PYTHONUTF8: '1',
+      PYTHONIOENCODING: 'utf-8',
+      LESSCHARSET: 'utf-8',
+      LANG: 'C.UTF-8',
+    })
+    const preserved = windowsUtf8Env({ PYTHONUTF8: '0', LANG: 'zh_CN.UTF-8' })
+    expect(preserved.PYTHONUTF8).toBe('0')
+    expect(preserved.LANG).toBeUndefined()
+
+    const wrapped = wrapWindowsPwshCommand('Get-Content README.md')
+    expect(wrapped.startsWith(WIN_PWSH_UTF8_PREAMBLE)).toBe(true)
+    expect(wrapped.endsWith('Get-Content README.md')).toBe(true)
+    expect(wrapped.includes('\n')).toBe(false)
+    expect(wrapWindowsPwshCommand(wrapped)).toBe(wrapped)
+
+    expect(detectWindowsPowerShellFlavor({ pwshPath: 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' })).toBe('pwsh7')
+    expect(detectWindowsPowerShellFlavor({ pwshPath: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' })).toBe('powershell5')
+  })
+
+  it.runIf(process.platform === 'win32')('round-trips Chinese UTF-8 cleanly through real Windows pwsh-local', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-freehand-utf8-'))
+    const samplePath = join(dir, '中文样本.txt')
+    writeFileSync(samplePath, '你好 Freehand UTF-8 🚀\n第二行测试\n', 'utf8')
+    const ctx = new Context()
+    contexts.push(ctx)
+    try {
+      await ctx.plugin(SystemPrompt, {})
+      await ctx.plugin(Tools)
+      await ctx.plugin(NativeExecutor)
+      await ctx.plugin(LocalSubprocessRuntime)
+      await ctx.plugin(PwshLocalExecutor, { cwd: dir })
+      registerFreehandShellTool(ctx)
+
+      const def = ctx.tools.get('pwsh')!
+      const controller = new AbortController()
+      const res = await def.execute(
+        { command: `Get-Content '${samplePath}'; Write-Output '---'; (Select-String -Path '${samplePath}' -Pattern 'Freehand').Line` },
+        { callId: 'utf8-1', signal: controller.signal } as any,
+      ) as any
+      expect(res.exitCode).toBe(0)
+      expect(res.stdout.text).toContain('你好 Freehand UTF-8 🚀')
+      expect(res.stdout.text).toContain('第二行测试')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 25_000)
 })
