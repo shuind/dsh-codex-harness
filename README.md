@@ -16,6 +16,8 @@
 
 ![Freehand 论文基准对比](assets/freehand-paper-benchmarks.png)
 
+> 注：随着模型 RSI 的迭代，前沿模型能力逐渐溢出，harness 的约束只会限制模型的能力，而非带来正向收益。
+
 ## 界面预览
 
 | 预设方案 | 全局设置 |
