@@ -10,9 +10,9 @@
 
 ## Freehand 极简模式
 
-零系统提示词 + 极简单壳 Shell（Windows `pwsh` / Linux & macOS `bash`），保留 DSH 原生沙箱与审批；使用 `gpt-6.2-sol`（`xhigh`）实测，**对比 Codex CLI 无损**，推荐搭配前沿强模型使用。
+源自微软亚洲研究院等机构论文 [*Freehand: The Bitter Lesson Comes to Agent Harnesses*](https://arxiv.org/abs/2612.02442)（[microsoft/FreeHand](https://github.com/microsoft/FreeHand)）：去掉预设系统提示词与冗余工具，只给前沿模型一个极简 Shell（Windows `pwsh` / Linux & macOS `bash`），由模型自主决策。
 
-论文与基准参考：[*Freehand: The Bitter Lesson Comes to Agent Harnesses*](https://arxiv.org/abs/2612.02442) · [microsoft/FreeHand](https://github.com/microsoft/FreeHand)
+本插件内置 `Freehand 极简模式` 预设（保留 DSH 原生沙箱与审批），使用 `gpt-6.2-sol`（`xhigh`）实测，**对比 Codex CLI 无损**，推荐搭配前沿强模型使用。
 
 ![Freehand 论文基准对比](assets/freehand-paper-benchmarks.png)
 
