@@ -6,7 +6,7 @@ import { createScope } from '@deepseek-ai/dsh-scope'
 import type { Scope } from '@deepseek-ai/dsh-scope'
 import type { PresetToolCatalog, PresetToolReplacement } from '../contracts/tool-policy-contract.ts'
 import { codexToolMetadata, readLegacyCapabilities } from '../policy/tool-capabilities.ts'
-import { readDefaultDeferredTools, readDefaultHiddenTools } from '../policy/deferred-tools.ts'
+import { readDefaultAllowedTools, readDefaultDeferredTools, readDefaultHiddenTools } from '../policy/deferred-tools.ts'
 
 export async function readPresetToolCatalog(ctx: Context, preset: string): Promise<PresetToolCatalog> {
   if (typeof preset !== 'string' || !preset.trim() || preset.length > 256) throw new Error('invalid-preset-id')
@@ -23,6 +23,7 @@ export async function readPresetToolCatalog(ctx: Context, preset: string): Promi
     const key = {}
     view = createScope(ctx, key, { parent: lease.key })
     const defaultHidden = readDefaultHiddenTools(view.ctx, key)
+    const defaultAllowed = readDefaultAllowedTools(view.ctx, key)
     const definitions = tools.definitions(key).filter(tool => !defaultHidden?.has(tool.name))
     const names = new Set(definitions.map(tool => tool.name))
     const defaultDeferred = readDefaultDeferredTools(view.ctx, key)
@@ -46,8 +47,10 @@ export async function readPresetToolCatalog(ctx: Context, preset: string): Promi
             ...(reason === undefined ? {} : { reason }) })
         }
         const codexTool = codexToolMetadata(definition)
+        const isDefaultHidden = defaultAllowed !== undefined && !defaultAllowed.has(definition.name)
         return { name: definition.name, description: definition.description.slice(0, 300), conditional, replacements,
           ...(defaultDeferred?.has(definition.name) ? { defaultDeferred: true } : {}),
+          ...(isDefaultHidden ? { defaultHidden: true } : {}),
           ...(codexTool === undefined ? {} : { codexTool }) }
       }).sort((a, b) => a.name.localeCompare(b.name, 'en')),
     }

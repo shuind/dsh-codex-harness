@@ -2,10 +2,16 @@ import { existsSync, readFileSync } from 'node:fs'
 import { parse } from 'yaml'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { desktopCodexHybridPreset, desktopCodexPreset, type DesktopPresetRow } from '../../src/presets/desktop-preset.ts'
+import {
+  desktopCodexHybridPreset,
+  desktopCodexPreset,
+  desktopFreehandPreset,
+  type DesktopPresetRow,
+} from '../../src/presets/desktop-preset.ts'
 import { verifyDesktopPreset } from './desktop-preset.runtime.mjs'
 
 const hybridSource = fileURLToPath(new URL('../../presets/codex-hybrid/', import.meta.url))
+const freehandSource = fileURLToPath(new URL('../../presets/freehand/', import.meta.url))
 const runtime = new URL('../../package.json', import.meta.url)
 const stagedPlugin = new URL('../../lib/index.js', import.meta.url)
 
@@ -57,12 +63,35 @@ describe('Desktop Codex hybrid preset', () => {
     ]))
   })
 
-  it('publishes only preset-codex-hybrid in cordis.patch.yml without codex-collaboration', () => {
+  it('builds the zero-prompt single-shell Freehand 极简模式 preset', () => {
+    const preset = desktopFreehandPreset(freehandSource)
+    const rows = flatten(preset.plugins)
+    expect(preset.id).toBe('freehand')
+    expect(preset.name).toBe('Freehand 极简模式')
+    expect(preset.order).toBe(6)
+    expect(rows.find(row => row.id === 'persona')?.config).toEqual({
+      prefix: '',
+      complete: true,
+      includeRuntimeContext: false,
+    })
+    expect(rows.find(row => row.id === 'freehand-isolation')?.config).toEqual({
+      globalEnhancements: false,
+      codexCore: false,
+      freehandCore: true,
+    })
+    expect(rows.find(row => row.id === 'tool-bash')).toBeUndefined()
+    expect(rows.find(row => row.id === 'tool-pwsh')).toBeUndefined()
+  })
+
+  it('publishes preset-codex-hybrid and preset-freehand in cordis.patch.yml without codex-collaboration', () => {
     const rows = parse(readFileSync(new URL('../../cordis.patch.yml', import.meta.url), 'utf8'))[0].insert
     expect(rows.find((row: { id: string }) => row.id === 'preset-codex-collaboration')).toBeUndefined()
     const declaration = rows.find((row: { id: string }) => row.id === 'preset-codex-hybrid')
     expect(declaration.name).toBe('@deepseek-ai/dsh-agent-preset')
     expect(declaration.config).toEqual(desktopCodexHybridPreset(hybridSource))
+    const freehandDeclaration = rows.find((row: { id: string }) => row.id === 'preset-freehand')
+    expect(freehandDeclaration.name).toBe('@deepseek-ai/dsh-agent-preset')
+    expect(freehandDeclaration.config).toEqual(desktopFreehandPreset(freehandSource))
     expect(rows.some((row: { name: string }) => row.name.endsWith('/installer'))).toBe(false)
     const plugins = flatten(declaration.config.plugins)
     expect(plugins.find(row => row.id === 'tool-subagent')?.config).toEqual({

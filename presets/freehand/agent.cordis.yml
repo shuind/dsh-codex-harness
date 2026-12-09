@@ -1,0 +1,29 @@
+# Zero-prompt, single-shell Freehand preset for frontier models.
+
+- id: persona
+  name: '@deepseek-ai/dsh-persona'
+  config:
+    prefix: ''
+    complete: true
+    includeRuntimeContext: false
+
+- id: freehand-isolation
+  name: '@shuind/dsh-codex-harness'
+  config:
+    globalEnhancements: false
+    codexCore: false
+    freehandCore: true
+
+- id: compaction
+  name: cordis:group
+  group: true
+  isolate:
+    compaction: true
+  config:
+    - id: compaction-basic
+      name: '@shuind/dsh-codex-harness/compaction'
+      config:
+        thresholdRatio: 0.9
+
+    - id: command-compact
+      name: '@shuind/dsh-codex-harness/compact-command'

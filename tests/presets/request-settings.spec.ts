@@ -23,15 +23,15 @@ describe('Codex request settings', () => {
     expect(preset.planToolEnabled).toBe(false)
   })
 
-  it('uses the complete working-principles prompt by default and accepts a full replacement', () => {
+  it('uses the concise collaboration prompt by default and accepts a full replacement', () => {
     expect(Config().systemPrompt).toContain('## Working principles')
     const prompt = buildCodexSystemPrompt()
-    expect(prompt).toMatch(/^## General/)
+    expect(prompt).toMatch(/^## Collaboration/)
     expect(prompt).not.toContain('You are Codex')
+    expect(prompt).not.toContain('## General')
+    expect(prompt).not.toContain('how it was verified')
     expect(prompt).toContain('## Working principles')
-    expect(prompt).toContain(
-      'For substantial work, explain what changed and why, then briefly note how the work was verified and what comes next.',
-    )
+    expect(prompt).toContain('For substantial work, briefly explain what changed and why.')
     expect(Config({ systemPrompt: 'Custom prompt.' }).systemPrompt).toBe('Custom prompt.')
     expect(buildCodexSystemPrompt({ systemPrompt: 'Custom prompt.' })).toBe('Custom prompt.')
     expect(buildCodexSystemPrompt({ systemPrompt: '' })).toBe('')

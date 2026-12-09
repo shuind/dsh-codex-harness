@@ -20,6 +20,7 @@ export interface ToolActionContext {
   readonly legacyCapabilities?: LegacyCapabilities
   readonly codexTool?: CodexToolMetadata
   readonly defaultDeferred?: boolean
+  readonly defaultHidden?: boolean
 }
 
 export interface ToolActionRule {
@@ -39,6 +40,8 @@ export interface ToolPolicyRule {
   readonly tools?: readonly ToolActionRule[]
   /** Exact reviewed section replacements, scoped to future Agents of this preset. */
   readonly promptOverrides?: readonly PresetPromptOverride[]
+  /** Prompt section names muted during system-prompt assembly for future Agents of this preset. */
+  readonly disabledPromptSections?: readonly string[]
 }
 
 export interface PresetToolReplacement {
@@ -53,6 +56,7 @@ export interface PresetToolEntry {
   readonly description: string
   readonly conditional: boolean
   readonly defaultDeferred?: boolean
+  readonly defaultHidden?: boolean
   readonly replacements: readonly PresetToolReplacement[]
   readonly codexTool?: CodexToolMetadata
 }
@@ -74,6 +78,7 @@ export function legacyToolAction(rule: ToolPolicyRule | undefined, name: string,
     if (name === 'todo_write' && rule.replacePlan !== false) action = 'codex-plan'
     if ((name === 'edit' || name === 'write') && rule.replacePatch === true) action = 'codex-patch'
   }
+  if (action === 'keep' && context.defaultHidden === true) return 'hide'
   if (action === 'keep' && context.defaultDeferred === true) action = 'defer'
   const capability = context.codexTool?.capability
     ?? (action === 'codex-exec' ? 'terminalToolsEnabled'

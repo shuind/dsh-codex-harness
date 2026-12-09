@@ -30,6 +30,7 @@ export const Config: z<Config, Config, 'volatile'> = z.object({
       name: z.union(PRESET_PROMPT_NAMES.map(name => z.const(name))).required(),
       text: z.string().max(1_000_000).required(),
     }))]).description('Exact current-preset prompt replacements. Order, interpolation and complete semantics remain Host-owned.'),
+    disabledPromptSections: z.union([z.array(z.string())]).description('Prompt section names muted during system-prompt assembly for future Agents of this preset.'),
   })).default([]),
 }).volatile() as unknown as z<Config, Config, 'volatile'>
 
@@ -88,6 +89,21 @@ function resolvePromptChoices(input: readonly PresetPromptOverride[] | undefined
   })
 }
 
+function resolveDisabledPromptSections(input: readonly string[] | undefined): readonly string[] | undefined {
+  if (input === undefined) return undefined
+  if (!Array.isArray(input) || input.length > 200) throw new Error('invalid-disabled-prompt-sections')
+  const seen = new Set<string>()
+  const names: string[] = []
+  for (const raw of input) {
+    if (typeof raw !== 'string' || raw.trim().length === 0 || raw.trim() !== raw || raw.length > 256 || seen.has(raw)) {
+      throw new Error('invalid-disabled-prompt-section')
+    }
+    seen.add(raw)
+    names.push(raw)
+  }
+  return names.length === 0 ? undefined : names
+}
+
 /** Validate direct callers too, and detach configuration from later form mutations. */
 export function resolveRules(config: Config): ReadonlyMap<string, ResolvedRule> {
   const input = config.rules ?? []
@@ -113,6 +129,7 @@ export function resolveRules(config: Config): ReadonlyMap<string, ResolvedRule> 
     }
     const choices = resolveToolChoices(rule.tools)
     const prompts = resolvePromptChoices(rule.promptOverrides)
+    const disabledPrompts = resolveDisabledPromptSections(rule.disabledPromptSections)
     rules.set(rule.preset, {
       preset: rule.preset,
       ...(rule.allow === undefined ? {} : { allow: [...rule.allow] }),
@@ -122,6 +139,7 @@ export function resolveRules(config: Config): ReadonlyMap<string, ResolvedRule> 
       replacePatch: rule.replacePatch === true,
       ...(choices === undefined ? {} : { tools: choices }),
       ...(prompts === undefined ? {} : { promptOverrides: prompts }),
+      ...(disabledPrompts === undefined ? {} : { disabledPromptSections: disabledPrompts }),
     })
   }
   return rules

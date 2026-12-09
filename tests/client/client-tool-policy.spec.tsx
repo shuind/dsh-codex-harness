@@ -354,6 +354,37 @@ describe('prompt overrides, runtime settings, and read-only preset definition vi
     expect(labelled(tree, `settingsPresetPrompts ${prefix}`).props.disabled).toBe(true)
   })
 
+  it('mutes removable prompt sections, shows runtime contexts, and saves disabledPromptSections', async () => {
+    const promptCatalog: PresetPromptCatalog = {
+      preset: 'standard',
+      sections: [
+        { name: 'deployment:persona-prefix', label: 'Persona', text: 'P', editable: true, order: 0, complete: false, interpolate: true },
+        { name: 'harness:identity', label: 'harness:identity', text: 'You are an AI agent.', editable: false, kind: 'section', removable: true },
+        { name: 'working-directory:current', label: 'Working directory', text: 'Current working directory: /tmp', editable: false, kind: 'context', removable: true },
+      ],
+      toolSummary: { count: 1, schemaChars: 120 },
+    }
+    const prompts = vi.fn(async () => ({ ok: true as const, value: promptCatalog }))
+    const ui = editor([], managerFor(undefined, undefined, prompts))
+    let tree = ui.render(); await settle()
+    subModeButton(tree, 'prompts').props.onClick(); tree = ui.render(); await settle(); tree = ui.render()
+    const contextGroup = element(tree, node => node.props?.['data-prompt-group'] === 'contexts')
+    expect(contextGroup).toBeDefined()
+    const muteGroup = labelled(tree, 'presetPromptMute harness:identity')
+    expect(muteGroup).toBeDefined()
+    const muteBtn = element(muteGroup, node => node.type === 'button' && node.props?.['data-action'] === 'hide')
+    muteBtn.props.onClick()
+    const ctxMuteGroup = labelled(tree, 'presetPromptMute working-directory:current')
+    expect(ctxMuteGroup).toBeDefined()
+    const ctxMuteBtn = element(ctxMuteGroup, node => node.type === 'button' && node.props?.['data-action'] === 'hide')
+    ctxMuteBtn.props.onClick()
+    tree = ui.render(); submit(tree); await settle()
+    expect(saved(ui)).toEqual([{
+      preset: 'standard', replaceShell: false, replacePlan: false,
+      disabledPromptSections: ['harness:identity', 'working-directory:current'],
+    }])
+  })
+
   it('reads one fixed read-only preset definition without write actions and navigates settings pages', async () => {
     const read = vi.fn(async (id: string) => ({ ok: true as const, value: { id, name: id, description: 'desc', composition: `definition:${id}` } }))
     const props = { presetManager: { ready: Promise.resolve(), remote: { codexPresetEditor: { read } } }, id: 'standard', t: (key: string) => key } as any

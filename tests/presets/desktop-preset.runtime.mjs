@@ -28,7 +28,7 @@ export async function verifyDesktopPreset(runtimePath, definition) {
     const noop = () => () => {}
     const fixtures = {
       agents: { list: () => [] }, goals: {}, web: {}, userQuestions: {}, tokenMeter: {},
-      shell: {}, subprocess: {}, fs: {}, llm: {}, credentials: {}, sessions: { list: () => [] },
+      shell: {}, shellEnv: { resolve: () => ({}) }, subprocess: {}, fs: {}, llm: {}, credentials: {}, sessions: { list: () => [] },
       workingDirectory: { defaultDirectory: profileHome, get: () => profileHome },
       commands: { register: noop },
       subagentModelSelection: { current: () => ({ enabled: false, allowedModels: [] }) },
@@ -74,17 +74,20 @@ export async function verifyDesktopPreset(runtimePath, definition) {
     assert.throws(() => loader.resolve('preset-codex-collaboration'), /cannot resolve entry/)
     const hybridOwner = loader.resolve('preset-codex-hybrid').fiber
     await hybridOwner.await()
+    const freehandOwner = loader.resolve('preset-freehand').fiber
+    await freehandOwner.await()
     const rows = await ctx.agentPresets.list()
-    assert.equal(rows.length, 1)
-    assert.deepEqual(rows.map(row => row.id), ['codex-hybrid'])
+    assert.equal(rows.length, 2)
+    assert.deepEqual(rows.map(row => row.id), ['codex-hybrid', 'freehand'])
     assert.ok(rows.every(row => row.broken === undefined))
-    assert.equal(ctx.agentPresets.inspectCompositions().length, 1)
+    assert.equal(ctx.agentPresets.inspectCompositions().length, 2)
     await loader.resolve('codex-client').fiber.await()
     const editor = ctx.get('codexPresetEditor')
     assert.ok(editor)
     const catalog = await editor.catalog()
-    assert.equal(catalog.presets.length, 1)
+    assert.equal(catalog.presets.length, 2)
     assert.ok(catalog.presets.some(row => row.id === 'codex-hybrid' && row.isDefault))
+    assert.ok(catalog.presets.some(row => row.id === 'freehand'))
     const hybridTools = await editor.tools('codex-hybrid')
     assert.equal(hybridTools.preset, 'codex-hybrid')
     assert.equal(hybridTools.registeredOnly, true)
@@ -126,12 +129,33 @@ export async function verifyDesktopPreset(runtimePath, definition) {
         assert.ok(sdkSection.text.includes(sdkTool), `missing ${sdkTool} in tools:sdk`)
       }
       assert.equal(sdkSection.text.includes('todo_write'), false)
+      const hybridPromptCatalog = await editor.prompts('codex-hybrid')
+      assert.ok(hybridPromptCatalog.sections.some(section => section.name === 'codex:deferred-tools' && section.source === 'overlay'))
+      assert.ok(hybridPromptCatalog.sections.some(section => section.name === 'plan:policy' && section.kind === 'conditional'))
+      const freehandTools = await editor.tools('freehand')
+      const expectedShell = process.platform === 'win32' ? 'pwsh' : 'bash'
+      assert.deepEqual(freehandTools.tools.filter(row => !row.defaultHidden).map(row => row.name), [expectedShell])
+      const freehandPromptCatalog = await editor.prompts('freehand')
+      assert.equal(freehandPromptCatalog.sections.find(section => section.name === 'deployment:persona-prefix')?.text, '')
+      assert.equal(freehandPromptCatalog.sections.find(section => section.name === 'deployment:persona-prefix')?.complete, true)
+      assert.equal(freehandPromptCatalog.sections.some(section => section.name === 'codex:base'), false)
+      assert.equal(freehandPromptCatalog.sections.some(section => section.name === 'harness:identity'), false)
+      const freehandLease = await ctx.agentPresets.acquireScope('freehand')
+      try {
+        const freehandPrompt = await ctx.systemPrompt.assemble({ scope: freehandLease.key })
+        assert.equal(renderPrompt(freehandPrompt), '')
+        assert.deepEqual(freehandPrompt.tools.map(tool => tool.name), [expectedShell])
+        assert.ok(JSON.stringify(freehandPrompt.tools[0]).length < 800, 'minimal Freehand shell schema must stay compact')
+      } finally {
+        await freehandLease[Symbol.asyncDispose]()
+      }
       const inventory = await ctx.agentPresets.compositionInventory()
       const hybridInventory = inventory.find(entry => entry.id === 'codex-hybrid')
       assert.ok(hybridInventory)
       assert.ok(hybridInventory.rows.some(row => row.moduleName === '@deepseek-ai/dsh-workflow-ptc' && row.enabled))
       assert.ok(hybridInventory.rows.some(row => row.entryId.endsWith('tool-subagent-codex') && !row.enabled))
       await hybridOwner.dispose()
+      await freehandOwner.dispose()
       assert.deepEqual(await ctx.agentPresets.list(), [])
       assert.equal(ctx.agentPresets.inspectCompositions().length, 1, 'a retained scope survives declaration disposal')
     } finally {

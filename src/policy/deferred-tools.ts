@@ -16,6 +16,7 @@ export const DEFERRED_RECENT_TURN_WINDOW = 2
 export interface CodexHybridDefaults {
   readonly deferredTools: ReadonlySet<string>
   readonly hiddenTools?: ReadonlySet<string>
+  readonly allowedTools?: ReadonlySet<string>
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -31,6 +32,7 @@ type ToolsService = Context['tools']
 // separately in DSH; share preset scope defaults on globalThis just like tool ownership.
 const HYBRID_DEFAULTS_KEY = Symbol.for('@shuind/dsh-codex-harness:hybrid-defaults:v1')
 const HYBRID_HIDDEN_KEY = Symbol.for('@shuind/dsh-codex-harness:hybrid-hidden:v1')
+const PRESET_ALLOWED_KEY = Symbol.for('@shuind/dsh-codex-harness:preset-allowed:v1')
 
 function scopeSetMap(registryKey: symbol): WeakMap<ScopeKey, ReadonlySet<string>> {
   const registry = globalThis as unknown as Record<PropertyKey, unknown>
@@ -45,7 +47,7 @@ function registerScopedToolSet(
   ctx: Context,
   registryKey: symbol,
   toolNames: ReadonlySet<string>,
-  serviceKey?: 'deferredTools' | 'hiddenTools',
+  serviceKey?: 'deferredTools' | 'hiddenTools' | 'allowedTools',
 ): () => void {
   const copy = new Set(toolNames)
   const scope = scopeOf(ctx)
@@ -67,7 +69,7 @@ function registerScopedToolSet(
 function readScopedToolSet(
   ctx: Context,
   registryKey: symbol,
-  serviceKey: 'deferredTools' | 'hiddenTools',
+  serviceKey: 'deferredTools' | 'hiddenTools' | 'allowedTools',
   scope: ScopeKey | undefined = scopeOf(ctx),
 ): ReadonlySet<string> | undefined {
   const service = typeof (ctx as Partial<Context>).get === 'function'
@@ -114,6 +116,22 @@ export function readDefaultHiddenTools(
   scope: ScopeKey | undefined = scopeOf(ctx),
 ): ReadonlySet<string> | undefined {
   return readScopedToolSet(ctx, HYBRID_HIDDEN_KEY, 'hiddenTools', scope)
+}
+
+/** Register preset-level default allowed tools (all other inherited tools default to hidden). */
+export function registerPresetDefaultAllowedTools(
+  ctx: Context,
+  allowedTools: ReadonlySet<string>,
+): () => void {
+  return registerScopedToolSet(ctx, PRESET_ALLOWED_KEY, allowedTools, 'allowedTools')
+}
+
+/** Read preset-level default allowed tool names from ancestor scopes or injected defaults service. */
+export function readDefaultAllowedTools(
+  ctx: Context,
+  scope: ScopeKey | undefined = scopeOf(ctx),
+): ReadonlySet<string> | undefined {
+  return readScopedToolSet(ctx, PRESET_ALLOWED_KEY, 'allowedTools', scope)
 }
 
 const MAX_SUMMARY_CHARS = 140

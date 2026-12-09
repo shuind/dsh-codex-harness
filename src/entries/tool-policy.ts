@@ -7,7 +7,11 @@ import { scopeParentOf } from '@deepseek-ai/dsh-scope'
 import type {} from '@deepseek-ai/dsh-tools'
 import { effectiveToolAction } from '../contracts/tool-policy-contract.ts'
 import type { LegacyCapabilities } from '../contracts/tool-policy-contract.ts'
-import { readDefaultDeferredTools, readDefaultHiddenTools } from '../policy/deferred-tools.ts'
+import {
+  readDefaultAllowedTools,
+  readDefaultDeferredTools,
+  readDefaultHiddenTools,
+} from '../policy/deferred-tools.ts'
 import { installOverlay } from '../policy/overlay-installer.ts'
 import { Config, resolveRules } from '../policy/rule-resolver.ts'
 import type { ResolvedRule, ToolPolicyConfigSource } from '../policy/rule-resolver.ts'
@@ -75,10 +79,14 @@ export function apply(ctx: Context, config: ToolPolicyConfigSource = {}): void {
     const snapshot = snapshots.get(agent)
     const defaultDeferred = readDefaultDeferredTools(agent.ctx, agent)
     const defaultHidden = readDefaultHiddenTools(agent.ctx, agent)
+    const defaultAllowed = readDefaultAllowedTools(agent.ctx, agent)
+    const hasPresetDefaults = (defaultDeferred !== undefined && defaultDeferred.size > 0)
+      || (defaultHidden !== undefined && defaultHidden.size > 0)
+      || defaultAllowed !== undefined
     const rule = preset === undefined
       ? undefined
       : snapshot?.rules.get(preset)
-        ?? (((defaultDeferred !== undefined && defaultDeferred.size > 0) || (defaultHidden !== undefined && defaultHidden.size > 0))
+        ?? (hasPresetDefaults
           ? { preset, replaceShell: false, replacePlan: false, replacePatch: false }
           : undefined)
     if (rule === undefined || snapshot === undefined) return

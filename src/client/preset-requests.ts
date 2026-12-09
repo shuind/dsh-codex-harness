@@ -89,6 +89,10 @@ export function cachedPresetPrompts(manager: PresetManagerActions, id: string): 
   return promptCatalogs.get(manager)?.get(id)
 }
 
+export function invalidatePresetPrompts(manager: PresetManagerActions): void {
+  promptCatalogs.delete(manager)
+}
+
 export function requestPresetPrompts(manager: PresetManagerActions, id: string, refresh = false): Promise<PresetPromptCatalog> {
   const pending = promptRequests.get(manager)?.get(id)
   if (pending !== undefined) return pending

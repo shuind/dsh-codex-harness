@@ -28,6 +28,8 @@ import {
 } from '../contracts/ui-contracts.ts'
 import type { LlmProvidersMap } from '../contracts/ui-contracts.ts'
 import { hasPresetPromptOverride } from '../policy/tool-capabilities.ts'
+import { registerPresetDefaultAllowedTools } from '../policy/deferred-tools.ts'
+import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
 import { registerCodexActivityProjection } from '../presets/activity.ts'
 import { proModeStoreFor } from '../presets/pro-mode-store.ts'
 import {
@@ -56,6 +58,7 @@ import {
 } from '../tools/exec-plan-tools.ts'
 import type { CodexExecAndPlanOptions } from '../tools/exec-plan-tools.ts'
 import { registerPatchTool } from '../tools/patch-tool.ts'
+import { registerFreehandShellTool } from '../tools/freehand-shell.ts'
 import { installCodexSubagent } from '../tools/codex-subagent.ts'
 import { installGlobalCompactCommand } from './compact-command.ts'
 import { codexCompactionMode, withExplicitLocalCompactionInstruction } from './compaction.ts'
@@ -90,6 +93,8 @@ export interface Config {
   globalEnhancements?: boolean
   /** Install the Codex operating prompt and four core tools in this scope. */
   codexCore?: boolean
+  /** Isolate this preset to a single shell tool (`bash` / `pwsh`) by default. */
+  freehandCore?: boolean
   /** Default wait before a pipe-backed command yields a session id. */
   defaultYieldTimeMs?: number
   /** Default wait for an empty `write_stdin` poll. */
@@ -125,6 +130,7 @@ export interface Config {
 export const Config: z<Config> = z.object({
   globalEnhancements: z.boolean().default(true),
   codexCore: z.boolean().default(true),
+  freehandCore: z.boolean().default(false),
   defaultYieldTimeMs: z.number().step(1).min(0).default(10_000),
   pollYieldTimeMs: z.number().step(1).min(0).default(5_000),
   writeYieldTimeMs: z.number().step(1).min(0).default(250),
@@ -149,6 +155,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   const resolved = {
     globalEnhancements: config.globalEnhancements ?? true,
     codexCore: config.codexCore ?? true,
+    freehandCore: config.freehandCore ?? false,
     defaultYieldTimeMs: config.defaultYieldTimeMs ?? 10_000,
     pollYieldTimeMs: config.pollYieldTimeMs ?? 5_000,
     writeYieldTimeMs: config.writeYieldTimeMs ?? 250,
@@ -297,6 +304,29 @@ export function apply(ctx: Context, config: Config = {}): void {
       }
       return next()
     }) as any)
+  }
+
+  if (resolved.freehandCore) {
+    const allowedTools: ReadonlySet<string> = new Set(['bash', 'pwsh'])
+    ctx.effect(() => registerFreehandShellTool(ctx), 'freehand: minimal shell tool')
+    ctx.effect(() => registerPresetDefaultAllowedTools(ctx, allowedTools), 'freehand: default allowed tools')
+    if (typeof (ctx as Partial<Context>).on === 'function') {
+      const parentScope = scopeOf(ctx)
+      ctx.on('agent/created', ({ agent }) => {
+        if (agent.ctx.get('codexToolPolicy') !== undefined) return
+        if (parentScope !== undefined && scopeParentOf(agent) !== parentScope) return
+        const agentTools = agent.ctx.get('tools')
+        if (agentTools === undefined) return
+        const upstream = scopeParentOf(agent)
+        const deny = agentTools.definitions(upstream)
+          .map(def => def.name)
+          .filter(toolName => !allowedTools.has(toolName)
+            && agentTools.get(toolName, agent) !== undefined
+            && agentTools.get(toolName, upstream) === agentTools.get(toolName, agent))
+        if (deny.length === 0) return
+        agent.ctx.effect(() => agentTools.restrict({ deny }), 'freehand: standalone single-shell tools')
+      })
+    }
   }
 
   if (resolved.codexCore) {

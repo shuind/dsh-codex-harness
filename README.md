@@ -1,7 +1,7 @@
 # @shuind/dsh-codex-harness
 
 - **省 token**：工具按需延迟加载 + 混合模式批量读写。
-- **预设随便改**：Codex 混合预设(含codex工具)，任意预设都能逐个启用 / 延迟 / 替换 / 隐藏工具，也能单改提示词。
+- **预设随便改**：内置 Codex 混合模式与 Freehand 极简模式（零系统提示词 + 极简单壳 `pwsh`/`bash`），任意预设都能逐个启用 / 延迟 / 替换 / 隐藏工具，也能查看全部系统提示词与运行时上下文并逐段编辑或静音。
 - **品尝脱离网页牢笼的 Pro**：官 key 接 GPT-5.6 / 6+ 开 `Pro`；搭配 [Codex Connect](https://github.com/shuind/dsh-codex-connect) 让子代理和搜索走订阅（省 API）
 - 订阅搜索、生图和子代理（`codex_subagent`）能分享给所有模型(deepseek等)用。
 - **快捷控制**：输入框调上下文大小、开 Fast，`/compact` 选远程压缩或模型摘要。

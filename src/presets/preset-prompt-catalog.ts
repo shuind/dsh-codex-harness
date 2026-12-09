@@ -5,9 +5,24 @@ import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import type { Scope, ScopeKey } from '@deepseek-ai/dsh-scope'
 import { PERSONA_PREFIX_SECTION, PERSONA_SUFFIX_SECTION } from '@deepseek-ai/dsh-system-prompt'
-import type { PromptSection } from '@deepseek-ai/dsh-system-prompt'
+import type { PromptAssembly, PromptSection } from '@deepseek-ai/dsh-system-prompt'
+import type {} from '@deepseek-ai/dsh-tools'
 import { isMap, isScalar, isSeq, parseDocument, YAMLMap } from 'yaml'
+import { readHostSettings } from '../contracts/settings.ts'
+import type { ToolPolicyRule } from '../contracts/tool-policy-contract.ts'
 import type { PresetPromptCatalog, PresetPromptEntry, PresetPromptName, PresetPromptOverride } from '../contracts/ui-contracts.ts'
+import {
+  buildDeferredToolsGuidance,
+  createActivateToolsDefinition,
+  readDefaultAllowedTools,
+  readDefaultDeferredTools,
+  readDefaultHiddenTools,
+} from '../policy/deferred-tools.ts'
+import { computeOverlayToolPlan } from '../policy/overlay-plan.ts'
+import { resolveRules } from '../policy/rule-resolver.ts'
+import { readLegacyCapabilities } from '../policy/tool-capabilities.ts'
+
+const TOOL_POLICY_NAMESPACE = 'codex-tool-policy'
 
 interface Candidate {
   name: PresetPromptName
@@ -42,6 +57,7 @@ function candidates(content: string, placement: (name: 'DEPLOYMENT_PERSONA_PREFI
   if (doc.errors.length || !isSeq(doc.contents)) throw new Error('invalid-preset-prompt-declaration')
   const found: Candidate[] = []
   const readonly: PresetPromptEntry[] = []
+  let planModeSection: string | undefined
   function visit(rows: unknown, parent = '', conditionalParent = false, isolatedParent = false): void {
     if (!isSeq(rows)) return
     for (const [index, row] of rows.items.entries()) {
@@ -76,11 +92,16 @@ function candidates(content: string, placement: (name: 'DEPLOYMENT_PERSONA_PREFI
       } else if (module === '@shuind/dsh-codex-harness' && literal(config, 'codexCore') !== false) {
         found.push({ name: 'codex:base', label: 'Codex 操作提示词', module, order: 10, complete: false, interpolate: true,
           ...(isolated ? { reason: 'isolated-prompt-registry' } : conditionalRow || config.has('codexCore') && literal(config, 'codexCore') === undefined ? { reason: 'dynamic-declaration' } : {}) })
+      } else if (module === '@deepseek-ai/dsh-plan-mode') {
+        const text = literal(config, 'section')
+        if (typeof text === 'string' && text.trim().length > 0 && planModeSection === undefined) {
+          planModeSection = text
+        }
       } else {
         // Unknown field-to-section mappings are not editable just because their
         // spelling resembles a prompt. Never return a !!js expression as prose.
         for (const key of ['prefix', 'suffix', 'text', 'section', 'prompt', 'systemPrompt', 'instructions']) {
-          if (!config.has(key) || module === '@deepseek-ai/dsh-plan-mode') continue
+          if (!config.has(key)) continue
           const text = literal(config, key)
           readonly.push({ name: `declaration:${path}:${key}`, label: `${module} · ${key}`,
             text: typeof text === 'string' ? text : '', editable: false,
@@ -90,11 +111,158 @@ function candidates(content: string, placement: (name: 'DEPLOYMENT_PERSONA_PREFI
     }
   }
   visit(doc.contents)
-  return { found, readonly }
+  return { found, readonly, planModeSection }
+}
+
+function describeRuntimeContext(
+  ctx: Context,
+  name: string,
+  text: string,
+  visibleToolNames: ReadonlySet<string>,
+): { readonly label: string; readonly text: string; readonly reason: string } | undefined {
+  const label = name === 'working-directory:current' ? 'Working directory'
+    : name === 'sandbox:policy' ? 'Sandbox policy'
+    : name === 'approval:policy' ? 'Approval policy'
+    : name === 'subagent:identity' ? 'Subagent identity'
+    : name
+  if (text.trim().length > 0) return { label, text, reason: 'runtime-context' }
+  const readService = (serviceName: string): unknown => (ctx.get as (key: string) => unknown)(serviceName)
+  if (name === 'working-directory:current') {
+    return {
+      label,
+      text: 'Current working directory: "<session-cwd>".\n(Dynamic per-session <system-reminder>; DSH marks this required by default.)',
+      reason: 'runtime-context-dynamic',
+    }
+  }
+  if (name === 'sandbox:policy') {
+    const sandbox = readService('sandboxPolicy') as { defaultMode?: unknown } | undefined
+    const mode = typeof sandbox?.defaultMode === 'string' ? sandbox.defaultMode : '<session-mode>'
+    return {
+      label,
+      text: `Current DSH file policy: ${mode}.\n(Dynamic per-session <system-reminder>.)`,
+      reason: 'runtime-context-dynamic',
+    }
+  }
+  if (name === 'approval:policy') {
+    const approval = readService('approval') as { config?: { policy?: unknown } } | undefined
+    const policy = typeof approval?.config?.policy === 'string' ? approval.config.policy : '<session-policy>'
+    return {
+      label,
+      text: `Approval policy: ${policy}.\n(Dynamic per-session <system-reminder>.)`,
+      reason: 'runtime-context-dynamic',
+    }
+  }
+  if (name === 'subagent:identity') {
+    return {
+      label,
+      text: 'Agent identity in the subagent collaboration tree.\n(Dynamic per-session <system-reminder>; DSH marks this required by default.)',
+      reason: 'runtime-context-dynamic',
+    }
+  }
+  const depthTool = /^tool:([^:]+):depth$/.exec(name)
+  if (depthTool !== null) {
+    if (!visibleToolNames.has(depthTool[1]!)) return undefined
+    return {
+      label,
+      text: 'Subagent delegation depth and limit.\n(Dynamic per-session <system-reminder> when maxDepth is configured.)',
+      reason: 'runtime-context-dynamic',
+    }
+  }
+  return {
+    label,
+    text: '(Dynamic runtime context populated per session.)',
+    reason: 'runtime-context-dynamic',
+  }
 }
 
 function moduleSignature(rows: readonly { moduleName: string; baseUrl?: string; useHostBase: boolean }[]): string {
   return JSON.stringify(rows.map(row => [row.moduleName, row.baseUrl ?? '', row.useHostBase]))
+}
+
+function savedPresetRule(ctx: Context, preset: string) {
+  try {
+    const raw = readHostSettings<{ rules?: readonly ToolPolicyRule[] }>(ctx, TOOL_POLICY_NAMESPACE)
+    if (!Array.isArray(raw?.rules)) return undefined
+    return resolveRules({ rules: raw.rules }).get(preset)
+  } catch {
+    return undefined
+  }
+}
+
+async function previewWithOverlay(
+  ctx: Context,
+  preset: string,
+  leaseKey: ScopeKey,
+  viewCtx: Context,
+  viewKey: ScopeKey,
+  baseline: PromptAssembly,
+): Promise<{ readonly assembly: PromptAssembly; readonly overlaySections: ReadonlySet<string> }> {
+  const overlaySections = new Set<string>()
+  const tools = ctx.get('tools')
+  const prompt = ctx.get('systemPrompt')
+  if (tools === undefined || prompt === undefined) return { assembly: baseline, overlaySections }
+  const defaultHidden = readDefaultHiddenTools(viewCtx, viewKey)
+  const defaultDeferred = readDefaultDeferredTools(viewCtx, viewKey)
+  const defaultAllowed = readDefaultAllowedTools(viewCtx, viewKey)
+  const saved = savedPresetRule(ctx, preset)
+  const hasDefaults = (defaultHidden !== undefined && defaultHidden.size > 0)
+    || (defaultDeferred !== undefined && defaultDeferred.size > 0)
+    || defaultAllowed !== undefined
+  const rule = saved ?? (hasDefaults
+    ? { preset, replaceShell: false, replacePlan: false, replacePatch: false }
+    : undefined)
+  if (rule === undefined) return { assembly: baseline, overlaySections }
+  const plan = computeOverlayToolPlan(tools, viewKey, leaseKey, rule, readLegacyCapabilities(ctx), {
+    ...(defaultHidden === undefined ? {} : { hidden: defaultHidden }),
+    ...(defaultDeferred === undefined ? {} : { deferred: defaultDeferred }),
+    ...(defaultAllowed === undefined ? {} : { allowed: defaultAllowed }),
+  })
+  const hasToolOverlay = plan.mask.allow !== undefined
+    || (plan.mask.deny?.length ?? 0) > 0
+    || plan.sources.length > 0
+    || plan.deferredDefinitions.length > 0
+  if (!hasToolOverlay) return { assembly: baseline, overlaySections }
+
+  const previewKey = {}
+  const preview = createScope(ctx, previewKey, { parent: leaseKey })
+  try {
+    const previewTools = preview.ctx.get('tools')
+    const previewPrompt = preview.ctx.get('systemPrompt')
+    if (previewTools === undefined || previewPrompt === undefined) return { assembly: baseline, overlaySections }
+    const deny = new Set<string>([...(plan.mask.deny ?? []), ...plan.sources])
+    for (const def of plan.deferredDefinitions) deny.add(def.name)
+    const allow = plan.mask.allow === undefined ? undefined : plan.mask.allow.filter(name => !deny.has(name))
+    const filter = {
+      ...(allow === undefined ? {} : { allow }),
+      ...(deny.size === 0 ? {} : { deny: [...deny] }),
+    }
+    if (filter.allow !== undefined || filter.deny !== undefined) {
+      try { previewTools.restrict(filter) } catch { /* Ignore stale saved tool names during read-only preview. */ }
+    }
+    if (plan.sources.length > 0 && plan.guidance.length > 0) {
+      previewPrompt.section({ name: 'codex:tool-policy', order: 1015, text: plan.guidance })
+      overlaySections.add('codex:tool-policy')
+    }
+    if (plan.deferredDefinitions.length > 0) {
+      const allowedMap = new Map(plan.deferredDefinitions.map(def => [def.name, def]))
+      if (previewTools.get('activate_tools', previewKey) === undefined) {
+        try { previewTools.register(createActivateToolsDefinition(allowedMap, new Set())) } catch { /* ignore */ }
+      }
+      previewPrompt.section({
+        name: 'codex:deferred-tools',
+        order: 1018,
+        interpolate: false,
+        text: buildDeferredToolsGuidance(plan.deferredDefinitions),
+      })
+      overlaySections.add('codex:deferred-tools')
+    }
+    const assembly = await prompt.assemble({ scope: previewKey })
+    return { assembly, overlaySections }
+  } catch {
+    return { assembly: baseline, overlaySections: new Set<string>() }
+  } finally {
+    await preview.dispose()
+  }
 }
 
 const probeCache = new WeakMap<ScopeKey, Map<string, PresetPromptProbe>>()
@@ -104,6 +272,7 @@ async function runProbePresetPrompts(
   preset: string,
   expectedScope: ScopeKey | undefined,
   useCache: boolean,
+  includeOverlayPreview: boolean,
 ): Promise<PresetPromptProbe> {
   if (typeof preset !== 'string' || !preset.trim() || preset.length > 256) throw new Error('invalid-preset-id')
   const registry = ctx.get('agentPresets')
@@ -133,7 +302,7 @@ async function runProbePresetPrompts(
     const sections: PresetPromptEntry[] = []
     // Show the actual effective original, including legacy own-plugin rewrites.
     // Only marker validation suppresses those rewrites; no model runs here.
-    let baseline
+    let baseline: PromptAssembly
     try { baseline = await prompt.assemble({ scope: key }) }
     catch {
       return { scope: lease.key, modules, definitions, catalog: { preset, sections: [
@@ -165,18 +334,100 @@ async function runProbePresetPrompts(
       }
       const text = actual?.text ?? row.literal ?? ''
       if (text.length > 1_000_000) reason = 'prompt-too-large'
-      sections.push({ name: row.name, label: row.label, text: text.slice(0, 1_000_000), editable: reason === undefined,
-        order: row.order, complete: row.complete, interpolate: row.interpolate,
-        ...(reason === undefined ? {} : { reason }) })
+      sections.push({
+        name: row.name,
+        label: row.label,
+        text: text.slice(0, 1_000_000),
+        editable: reason === undefined,
+        order: row.order,
+        complete: row.complete,
+        interpolate: row.interpolate,
+        kind: 'section',
+        source: 'preset',
+        ...(reason === undefined ? {} : { reason }),
+      })
       if (reason === undefined) definitions.set(row.name, { name: row.name, order: row.order, complete: row.complete,
         interpolate: row.interpolate, text })
     }
-    for (const row of baseline.sections) {
-      if (!seen.has(row.name)) sections.push({ name: row.name, label: row.name, text: row.text.slice(0, 1_000_000), editable: false, reason: 'unknown-or-host-owned-section' })
+    const { assembly: effective, overlaySections } = includeOverlayPreview
+      ? await previewWithOverlay(ctx, preset, lease.key, view.ctx, key, baseline)
+      : { assembly: baseline, overlaySections: new Set<string>() }
+    const completeActive = declared.found.some(row => row.complete && definitions.has(row.name))
+    let planPolicyAdded = false
+    for (const row of effective.sections) {
+      if (seen.has(row.name)) continue
+      seen.add(row.name)
+      if (row.name === 'plan:policy') {
+        planPolicyAdded = true
+        const text = row.text.trim().length > 0 ? row.text : (declared.planModeSection ?? '')
+        if (text.trim().length === 0) continue
+        sections.push({
+          name: 'plan:policy',
+          label: 'Plan mode',
+          text: text.slice(0, 1_000_000),
+          editable: false,
+          kind: 'conditional',
+          source: 'preset',
+          removable: true,
+          reason: 'plan-mode-conditional',
+        })
+        continue
+      }
+      if (row.text.trim().length === 0) continue
+      const isOverlay = overlaySections.has(row.name)
+      sections.push({
+        name: row.name,
+        label: row.name,
+        text: row.text.slice(0, 1_000_000),
+        editable: false,
+        kind: 'section',
+        source: isOverlay ? 'overlay' : 'host',
+        removable: true,
+        reason: isOverlay ? 'overlay-section' : 'unknown-or-host-owned-section',
+      })
+    }
+    if (!planPolicyAdded && declared.planModeSection !== undefined && !completeActive) {
+      seen.add('plan:policy')
+      sections.push({
+        name: 'plan:policy',
+        label: 'Plan mode',
+        text: declared.planModeSection.slice(0, 1_000_000),
+        editable: false,
+        kind: 'conditional',
+        source: 'preset',
+        removable: true,
+        reason: 'plan-mode-conditional',
+      })
+    }
+    const visibleToolNames = new Set(effective.tools.map(tool => tool.name))
+    for (const ctxRow of effective.contexts) {
+      const resolved = describeRuntimeContext(ctx, ctxRow.name, ctxRow.text, visibleToolNames)
+      if (resolved === undefined) continue
+      const name = seen.has(ctxRow.name) ? `context:${ctxRow.name}` : ctxRow.name
+      seen.add(name)
+      sections.push({
+        name,
+        label: resolved.label,
+        text: resolved.text.slice(0, 1_000_000),
+        editable: false,
+        kind: 'context',
+        source: 'host',
+        removable: true,
+        reason: resolved.reason,
+      })
     }
     sections.push(...declared.readonly)
     if ((await registry.readDocument(preset)).content !== document.content) throw new Error('preset-prompt-revision-mismatch')
-    const probe: PresetPromptProbe = { scope: lease.key, modules, definitions, catalog: { preset, sections: sections.slice(0, 200) } }
+    const toolSummary = {
+      count: effective.tools.length,
+      schemaChars: JSON.stringify(effective.tools).length,
+    }
+    const probe: PresetPromptProbe = {
+      scope: lease.key,
+      modules,
+      definitions,
+      catalog: { preset, sections: sections.slice(0, 200), toolSummary },
+    }
     if (useCache) {
       let byKey = probeCache.get(lease.key)
       if (byKey === undefined) {
@@ -194,16 +445,16 @@ async function runProbePresetPrompts(
 
 /** The opaque scope identity is retained only for runtime revision validation, not sent over RPC. */
 export async function probePresetPrompts(ctx: Context, preset: string, expectedScope?: ScopeKey): Promise<PresetPromptProbe> {
-  return runProbePresetPrompts(ctx, preset, expectedScope, false)
+  return runProbePresetPrompts(ctx, preset, expectedScope, false, false)
 }
 
 /** Cached variant keyed by live scope identity, active modules, and document content. */
 export async function probePresetPromptsCached(ctx: Context, preset: string, expectedScope?: ScopeKey): Promise<PresetPromptProbe> {
-  return runProbePresetPrompts(ctx, preset, expectedScope, true)
+  return runProbePresetPrompts(ctx, preset, expectedScope, true, false)
 }
 
 export async function readPresetPromptCatalog(ctx: Context, preset: string): Promise<PresetPromptCatalog> {
-  return (await probePresetPrompts(ctx, preset)).catalog
+  return (await runProbePresetPrompts(ctx, preset, undefined, false, true)).catalog
 }
 
 export function preparePromptOverrides(probe: PresetPromptProbe, overrides: readonly PresetPromptOverride[]): PreparedPromptOverride {

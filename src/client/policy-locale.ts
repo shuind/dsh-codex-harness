@@ -80,6 +80,17 @@ export const toolPolicyEn = {
   presetPromptRestore: 'Restore original',
   presetPromptReadOnly: 'Read-only',
   presetPromptOverride: 'Override',
+  presetPromptMute: 'Mute',
+  presetPromptEnable: 'Active',
+  presetPromptMuted: 'Muted',
+  presetPromptOverlayBadge: 'Plugin overlay',
+  presetPromptConditionalBadge: 'Conditional',
+  presetPromptRuntimeGroup: 'Runtime contexts (read-only)',
+  presetPromptCompleteNote: 'Complete prompt mode: suppresses identity and all other sections.',
+  presetPromptSummarySections: 'sections',
+  presetPromptSummaryMuted: 'muted',
+  presetPromptSummaryContexts: 'contexts',
+  presetPromptSummaryTools: 'tools',
   presetSummaryTools: 'Tools',
   presetSummaryPrompts: 'Prompts',
   toolPolicyDraftSummary: 'Pending changes',
@@ -92,6 +103,7 @@ export const toolPolicyEn = {
   toolPolicyDeferredFilter: 'Deferred',
   toolPolicyReplaceable: 'Replaceable',
   toolPolicyDefaultDeferred: 'Default deferred',
+  toolPolicyDefaultHidden: 'Default hidden',
   toolPolicyAction: 'Tool action',
   toolPolicyKeep: 'Enable',
   toolPolicyDefer: 'Defer',
@@ -265,6 +277,17 @@ export const toolPolicyZh: Record<keyof typeof toolPolicyEn, string> = {
   presetPromptRestore: '恢复原始',
   presetPromptReadOnly: '只读',
   presetPromptOverride: '覆盖',
+  presetPromptMute: '静音',
+  presetPromptEnable: '启用',
+  presetPromptMuted: '已静音',
+  presetPromptOverlayBadge: '插件注入',
+  presetPromptConditionalBadge: '按条件注入',
+  presetPromptRuntimeGroup: '运行时上下文（只读）',
+  presetPromptCompleteNote: '独占提示词模式：自动屏蔽宿主身份与其它段落。',
+  presetPromptSummarySections: '段系统提示词',
+  presetPromptSummaryMuted: '段已静音',
+  presetPromptSummaryContexts: '段上下文',
+  presetPromptSummaryTools: '个工具',
   presetSummaryTools: '工具',
   presetSummaryPrompts: '提示词',
   toolPolicyDraftSummary: '本次修改',
@@ -277,6 +300,7 @@ export const toolPolicyZh: Record<keyof typeof toolPolicyEn, string> = {
   toolPolicyDeferredFilter: '已延迟',
   toolPolicyReplaceable: '可替换',
   toolPolicyDefaultDeferred: '默认延迟',
+  toolPolicyDefaultHidden: '默认隐藏',
   toolPolicyAction: '工具操作',
   toolPolicyKeep: '启用',
   toolPolicyDefer: '延迟',
@@ -469,6 +493,9 @@ export const policyStyles = `
 .codex-tool-policy .codex-tool-policy-action { display:flex; align-items:center; gap:6px; flex-shrink:0; }
 .codex-tool-policy .codex-tool-policy-prompts { display:flex; flex-direction:column; gap:10px; }
 .codex-tool-policy .codex-tool-policy-prompt { display:grid; gap:8px; }
+.codex-tool-policy .codex-tool-policy-prompt[data-prompt-muted=true] pre { opacity:.48; }
+.codex-tool-policy .codex-tool-policy-prompt-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; }
+.codex-tool-policy .codex-tool-policy-prompt-title { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; }
 .codex-tool-policy textarea { box-sizing:border-box; width:100%; min-width:0; resize:vertical; padding:8px 10px; border:0.5px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l2)); border-radius:var(--dsw-radius-md, 8px); background:var(--dsw-alias-bg-layer-2); color:inherit; font:inherit; }
 .codex-tool-policy .codex-tool-policy-prompt pre { margin:0; max-height:240px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; font-size:12px; }
 .codex-tool-policy .codex-save-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:10px 14px; border:0.5px solid var(--dsw-alias-settings-card-stroke, var(--dsw-alias-border-l2)); border-radius:var(--dsw-radius-xl, 12px); background:var(--dsw-alias-settings-card-fill, var(--dsw-alias-bg-layer-1)); }

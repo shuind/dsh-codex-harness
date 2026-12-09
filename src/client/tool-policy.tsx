@@ -7,6 +7,7 @@ import { PresetDefinitionCard } from './preset-manager.tsx'
 import type { PresetManagerActions } from './preset-manager.tsx'
 import {
   cachedPresetCatalog, cachedPresetPrompts, cachedPresetTools,
+  invalidatePresetPrompts,
   requestPresetCatalog, requestPresetPrompts, requestPresetTools,
 } from './preset-requests.ts'
 import { effectiveToolAction, legacyToolAction } from '../contracts/tool-policy-contract.ts'
@@ -82,6 +83,9 @@ export function saveToolPolicy(form: ToolPolicyForm, rules: readonly ToolPolicyR
     if (rule.replacePatch !== undefined) row.replacePatch = rule.replacePatch
     if (rule.tools !== undefined) row.tools = rule.tools.map(tool => ({ ...tool }))
     if (rule.promptOverrides !== undefined) row.promptOverrides = rule.promptOverrides.map(override => ({ name: override.name, text: override.text }))
+    if (rule.disabledPromptSections !== undefined && rule.disabledPromptSections.length > 0) {
+      row.disabledPromptSections = [...rule.disabledPromptSections]
+    }
     return row
   })
   return form.mutate([{ op: 'set', path: ['rules'], value }], revision)
@@ -200,6 +204,7 @@ export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gp
     ...(inventory?.legacyCapabilities === undefined ? {} : { legacyCapabilities: inventory.legacyCapabilities }),
     ...(tool.codexTool === undefined ? {} : { codexTool: tool.codexTool }),
     ...(tool.defaultDeferred === true ? { defaultDeferred: true } : {}),
+    ...(tool.defaultHidden === true ? { defaultHidden: true } : {}),
   })
   const deferUnavailableReason = (tool: PresetToolEntry): 'conditional' | 'target-exists' | undefined =>
     tool.conditional ? 'conditional' : (tool.name === 'activate_tools' || inventoryNames.has('activate_tools')) ? 'target-exists' : undefined
@@ -214,7 +219,15 @@ export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gp
   const editRule = (change: (value: ToolPolicyRule) => ToolPolicyRule): void => stage(previous => {
     const base = previous[0] ?? { preset: selectedId, replaceShell: false, replacePlan: false }
     const next = change(base)
-    const neutralNew = presetRules(currentDraft?.baseline ?? acceptedRules, selectedId).length === 0 && !next.tools?.length && !next.promptOverrides?.length && next.allow === undefined && !next.deny?.length && next.replaceShell === false && next.replacePlan === false && !next.replacePatch
+    const neutralNew = presetRules(currentDraft?.baseline ?? acceptedRules, selectedId).length === 0
+      && !next.tools?.length
+      && !next.promptOverrides?.length
+      && !next.disabledPromptSections?.length
+      && next.allow === undefined
+      && !next.deny?.length
+      && next.replaceShell === false
+      && next.replacePlan === false
+      && !next.replacePatch
     if (neutralNew) return []
     return previous.length === 0 ? [next] : previous.map((value, position) => position === 0 ? next : value)
   })
@@ -242,6 +255,19 @@ export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gp
       if (remaining.length) next.promptOverrides = remaining; else delete next.promptOverrides; return next
     })
   }
+  const togglePromptDisabled = (section: PresetPromptEntry, muted: boolean): void => {
+    if (duplicate || !section.removable || promptCatalog?.preset !== selectedId) return
+    editRule(value => {
+      const next: MutableRule = { ...value }
+      const current = new Set(value.disabledPromptSections ?? [])
+      if (muted) current.add(section.name)
+      else current.delete(section.name)
+      const list = [...current].sort((a, b) => a.localeCompare(b, 'en'))
+      if (list.length) next.disabledPromptSections = list
+      else delete next.disabledPromptSections
+      return next
+    })
+  }
   const saveCurrent = (): void => {
     if (!currentDraft || saving || !snapshot.writable || snapshot.status !== 'ready') return
     const latest = form.getSnapshot(); const target = selectedId
@@ -260,6 +286,8 @@ export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gp
       if (!accepted) { setError(message('toolPolicyRefused')); return }
       const after = form.getSnapshot()
       setDrafts(previous => acceptPresetSave(previous, prepared, { revision: after.revision, rules: after.value?.rules ?? [] }))
+      if (presetManager) invalidatePresetPrompts(presetManager)
+      if (activeSub === 'prompts') loadPrompts(true)
       setNotice(message('toolPolicySaved'))
     }).catch(() => { if (alive.current) setError(message('toolPolicyFailed')) }).finally(() => { if (alive.current) setSaving(false) })
   }
@@ -280,8 +308,12 @@ export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gp
     ...[...(beforeRule?.tools ?? []), ...(rule?.tools ?? [])].filter(choice => !inventoryNames.has(choice.name)
       && JSON.stringify(choiceFor(beforeRule, choice.name)) !== JSON.stringify(choiceFor(rule, choice.name))).map(choice => choice.name),
   ])] : []
-  const changedPrompts = currentDraft ? [...new Set([...(beforeRule?.promptOverrides ?? []), ...(rule?.promptOverrides ?? [])].map(entry => entry.name))]
-    .filter(name => JSON.stringify(beforeRule?.promptOverrides?.find(entry => entry.name === name)) !== JSON.stringify(rule?.promptOverrides?.find(entry => entry.name === name))) : []
+  const changedPrompts = currentDraft ? [...new Set([
+    ...[...(beforeRule?.promptOverrides ?? []), ...(rule?.promptOverrides ?? [])].map(entry => entry.name)
+      .filter(name => JSON.stringify(beforeRule?.promptOverrides?.find(entry => entry.name === name)) !== JSON.stringify(rule?.promptOverrides?.find(entry => entry.name === name))),
+    ...[...(beforeRule?.disabledPromptSections ?? []), ...(rule?.disabledPromptSections ?? [])]
+      .filter(name => (beforeRule?.disabledPromptSections?.includes(name) ?? false) !== (rule?.disabledPromptSections?.includes(name) ?? false)),
+  ])] : []
   const summaryParts = [
     ...(changedNames.length ? [`${t('presetSummaryTools')}: ${changedNames.slice(0, 4).join(', ')}${changedNames.length > 4 ? ` (+${changedNames.length - 4})` : ''}`] : []),
     ...(changedPrompts.length ? [`${t('presetSummaryPrompts')}: ${changedPrompts.map(name => promptCatalog?.sections.find(section => section.name === name)?.label || name).join(', ')}`] : []),
@@ -332,6 +364,7 @@ export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gp
           <span className="codex-tool-policy-description" title={tool.description}>{human(tool)}</span>
           {gptBadge && <span className="codex-badge" data-tone="gpt" title={gptBadge.title}>{gptBadge.label}</span>}
           {tool.defaultDeferred && !custom && <span className="codex-badge" data-tone="blue">{t('toolPolicyDefaultDeferred')}</span>}
+          {tool.defaultHidden && !custom && <span className="codex-badge">{t('toolPolicyDefaultHidden')}</span>}
           {custom && <span className="codex-badge" data-tone="blue">{t('toolPolicyModified')}</span>}
           {tool.codexTool?.presetEnabled === false && <span className="codex-badge" data-tone="warn">{t('toolPolicyPresetDisabled')}</span>}
           {tool.conditional && tool.codexTool === undefined && <span className="codex-badge">{t('toolPolicyConditional')}</span>}
@@ -418,28 +451,90 @@ export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gp
             </details>
           }))}
       </>}
-      {activeSub === 'prompts' && <>
-        {presetManager && selectedId && <div className="codex-toolbar"><button type="button" className="codex-btn" disabled={promptsStatus === 'loading'} onClick={() => loadPrompts(true)}>{t('presetPromptsReload')}</button></div>}
-        {promptsStatus !== 'ready' && <p className="codex-tool-policy-note" role="status">{t(promptsStatus === 'loading' ? 'presetPromptsLoading' : 'presetPromptsFailed')}</p>}
-        {promptCatalog?.sections.length === 0 && <p className="codex-tool-policy-note">{t('presetPromptsEmpty')}</p>}
-        {promptCatalog && <div className="codex-tool-policy-prompts">
-          {promptCatalog.sections.map(section => {
-            const editable = section.editable && isPromptName(section.name)
-            const override = rule?.promptOverrides?.find(entry => entry.name === section.name)
-            return <section key={section.name} className="codex-card codex-tool-policy-prompt" data-prompt-section={section.name}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                <h4>{section.label || section.name}</h4><code>{section.name}</code>
-              </div>
-              {editable ? <>
-                <textarea aria-label={`${t('settingsPresetPrompts')} ${section.name}`} rows={5} maxLength={1_000_000}
-                  disabled={duplicate || !snapshot.writable || saving} value={override?.text ?? section.text} onChange={event => changePrompt(section, event.target.value)} />
-                <button type="button" className="codex-btn" style={{ justifySelf: 'start' }} aria-label={`${t('presetPromptRestore')} ${section.name}`}
-                  disabled={!override || duplicate || !snapshot.writable || saving} onClick={() => restorePrompt(section)}>{t('presetPromptRestore')}</button>
-              </> : <><span className="codex-tool-policy-note" title={section.reason}>{t('presetPromptReadOnly')}</span><pre>{section.text}</pre></>}
-            </section>
-          })}
-        </div>}
-      </>}
+      {activeSub === 'prompts' && (() => {
+        const disabledSet = new Set(rule?.disabledPromptSections ?? [])
+        const allSections = promptCatalog?.sections ?? []
+        const promptSections = allSections.filter(section =>
+          section.kind !== 'context'
+          && !(section.reason === 'not-effective-or-complete-suppressed' && section.text.length === 0 && !section.editable))
+        const runtimeContexts = allSections.filter(section => section.kind === 'context')
+        const mutedCount = allSections.filter(section => section.removable && disabledSet.has(section.name)).length
+        const summaryItems = [
+          `${promptSections.length} ${t('presetPromptSummarySections')}`,
+          ...(mutedCount > 0 ? [`${mutedCount} ${t('presetPromptSummaryMuted')}`] : []),
+          ...(runtimeContexts.length > 0 ? [`${runtimeContexts.length} ${t('presetPromptSummaryContexts')}`] : []),
+          ...(promptCatalog?.toolSummary !== undefined ? [`${promptCatalog.toolSummary.count} ${t('presetPromptSummaryTools')}`] : []),
+        ]
+        return <>
+          {presetManager && selectedId && <div className="codex-toolbar">
+            <button type="button" className="codex-btn" disabled={promptsStatus === 'loading'} onClick={() => loadPrompts(true)}>{t('presetPromptsReload')}</button>
+            {promptCatalog && <span className="codex-tool-policy-note">{summaryItems.join(' · ')}</span>}
+          </div>}
+          {promptsStatus !== 'ready' && <p className="codex-tool-policy-note" role="status">{t(promptsStatus === 'loading' ? 'presetPromptsLoading' : 'presetPromptsFailed')}</p>}
+          {promptCatalog && promptSections.length === 0 && runtimeContexts.length === 0 && <p className="codex-tool-policy-note">{t('presetPromptsEmpty')}</p>}
+          {promptCatalog && <div className="codex-tool-policy-prompts">
+            {promptSections.map(section => {
+              const editable = section.editable && isPromptName(section.name)
+              const override = rule?.promptOverrides?.find(entry => entry.name === section.name)
+              const muted = section.removable === true && disabledSet.has(section.name)
+              return <section key={section.name} className="codex-card codex-tool-policy-prompt" data-prompt-section={section.name} data-prompt-muted={muted ? 'true' : undefined}>
+                <div className="codex-tool-policy-prompt-head">
+                  <div className="codex-tool-policy-prompt-title">
+                    <h4>{section.label || section.name}</h4>
+                    <code>{section.name}</code>
+                    {section.source === 'overlay' && <span className="codex-badge" data-tone="blue">{t('presetPromptOverlayBadge')}</span>}
+                    {section.kind === 'conditional' && <span className="codex-badge">{t('presetPromptConditionalBadge')}</span>}
+                    {muted && <span className="codex-badge" data-tone="warn">{t('presetPromptMuted')}</span>}
+                  </div>
+                  {!editable && section.removable === true && <div className="codex-seg" role="group" aria-label={`${t('presetPromptMute')} ${section.name}`}>
+                    <button type="button" data-action="keep" aria-pressed={!muted} disabled={duplicate || !snapshot.writable || saving}
+                      onClick={() => togglePromptDisabled(section, false)}>{t('presetPromptEnable')}</button>
+                    <button type="button" data-action="hide" aria-pressed={muted} disabled={duplicate || !snapshot.writable || saving}
+                      onClick={() => togglePromptDisabled(section, true)}>{t('presetPromptMute')}</button>
+                  </div>}
+                </div>
+                {editable ? <>
+                  {section.complete === true && <span className="codex-tool-policy-note">{t('presetPromptCompleteNote')}</span>}
+                  <textarea aria-label={`${t('settingsPresetPrompts')} ${section.name}`} rows={5} maxLength={1_000_000}
+                    disabled={duplicate || !snapshot.writable || saving} value={override?.text ?? section.text} onChange={event => changePrompt(section, event.target.value)} />
+                  <button type="button" className="codex-btn" style={{ justifySelf: 'start' }} aria-label={`${t('presetPromptRestore')} ${section.name}`}
+                    disabled={!override || duplicate || !snapshot.writable || saving} onClick={() => restorePrompt(section)}>{t('presetPromptRestore')}</button>
+                </> : <><span className="codex-tool-policy-note" title={section.reason}>{t('presetPromptReadOnly')}</span><pre>{section.text}</pre></>}
+              </section>
+            })}
+            {runtimeContexts.length > 0 && (() => {
+              const mutedContexts = runtimeContexts.filter(section => section.removable === true && disabledSet.has(section.name)).length
+              return <details className="codex-group" data-prompt-group="contexts" open>
+                <summary>
+                  <span>{t('presetPromptRuntimeGroup')}</span>
+                  <span className="codex-tool-policy-note">{runtimeContexts.length}{mutedContexts > 0 ? ` · ${mutedContexts} ${t('presetPromptSummaryMuted')}` : ''}</span>
+                </summary>
+                <div className="codex-tool-policy-prompts" style={{ padding: '10px 14px' }}>
+                  {runtimeContexts.map(section => {
+                    const muted = section.removable === true && disabledSet.has(section.name)
+                    return <section key={section.name} className="codex-card codex-tool-policy-prompt" data-prompt-section={section.name} data-prompt-kind="context" data-prompt-muted={muted ? 'true' : undefined}>
+                      <div className="codex-tool-policy-prompt-head">
+                        <div className="codex-tool-policy-prompt-title">
+                          <h4>{section.label || section.name}</h4>
+                          <code>{section.name}</code>
+                          {muted && <span className="codex-badge" data-tone="warn">{t('presetPromptMuted')}</span>}
+                        </div>
+                        {section.removable === true ? <div className="codex-seg" role="group" aria-label={`${t('presetPromptMute')} ${section.name}`}>
+                          <button type="button" data-action="keep" aria-pressed={!muted} disabled={duplicate || !snapshot.writable || saving}
+                            onClick={() => togglePromptDisabled(section, false)}>{t('presetPromptEnable')}</button>
+                          <button type="button" data-action="hide" aria-pressed={muted} disabled={duplicate || !snapshot.writable || saving}
+                            onClick={() => togglePromptDisabled(section, true)}>{t('presetPromptMute')}</button>
+                        </div> : <span className="codex-tool-policy-note" title={section.reason}>{t('presetPromptReadOnly')}</span>}
+                      </div>
+                      <pre>{section.text}</pre>
+                    </section>
+                  })}
+                </div>
+              </details>
+            })()}
+          </div>}
+        </>
+      })()}
       <div className="codex-save-bar" data-dirty={Boolean(currentDraft)}>
         {currentDraft ? <span className="codex-tool-policy-note" aria-label={t('toolPolicyDraftSummary')}>{t('toolPolicyDraftSummary')}: {changeSummary}</span>
           : <span className="codex-tool-policy-note">{t('toolPolicyTiming')}</span>}

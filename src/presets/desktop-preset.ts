@@ -58,3 +58,8 @@ export function desktopCodexPreset(sourceDirectory: string, id = 'codex-hybrid')
 export function desktopCodexHybridPreset(sourceDirectory: string): DesktopPresetDefinition {
   return desktopCodexPreset(sourceDirectory, 'codex-hybrid')
 }
+
+/** Build the zero-prompt single-shell Freehand preset declaration. */
+export function desktopFreehandPreset(sourceDirectory: string): DesktopPresetDefinition {
+  return desktopCodexPreset(sourceDirectory, 'freehand')
+}

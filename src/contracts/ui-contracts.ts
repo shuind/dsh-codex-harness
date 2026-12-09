@@ -216,6 +216,9 @@ export interface PresetPromptOverride {
   readonly text: string
 }
 
+export type PresetPromptKind = 'section' | 'context' | 'conditional'
+export type PresetPromptSource = 'preset' | 'overlay' | 'host'
+
 export interface PresetPromptEntry {
   readonly name: string
   readonly label: string
@@ -225,6 +228,14 @@ export interface PresetPromptEntry {
   readonly complete?: boolean
   readonly interpolate?: boolean
   readonly reason?: string
+  readonly kind?: PresetPromptKind
+  readonly source?: PresetPromptSource
+  readonly removable?: boolean
+}
+
+export interface PresetPromptToolSummary {
+  readonly count: number
+  readonly schemaChars: number
 }
 
 export interface ModelDirectorySnapshot {
@@ -261,4 +272,5 @@ export interface CodexConnectScope {
 export interface PresetPromptCatalog {
   readonly preset: string
   readonly sections: readonly PresetPromptEntry[]
+  readonly toolSummary?: PresetPromptToolSummary
 }

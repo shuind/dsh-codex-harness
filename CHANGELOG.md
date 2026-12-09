@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.6 (2026-12-09)
+
+- **新增 `Freehand 极简模式` 预设（`preset-freehand`）**：
+  - 零系统提示词（`complete: true`，`includeRuntimeContext: false`），默认仅保留当前平台的极简单壳 Shell 工具（Windows 为 `pwsh`，Linux / macOS 为 `bash`），其余全局注入工具默认隐藏且仍支持在设置页按需单独放行。
+  - 极简 Shell 工具（`src/tools/freehand-shell.ts`）将单个工具 Schema 从 ~716 tok 压缩至 ~126 tok（含沙箱提权字段；无沙箱环境 ~79 tok），底层完整复用 DSH 的 `ctx.shell`、`ctx.sandboxPolicy`、`ctx.approval`、`ctx.workingDirectory` 与 `ctx.shellEnv`。
+- **精简 `codex:base` 默认提示词**：
+  - 移除安全、工具协议、Git / 规划流程与验收汇报等冗余段落，仅保留简洁的人机协作与第一性原理工作原则。
+- **提示词设置页全量展示与静音控制**：
+  - 提示词目录完整列出预设段、overlay 注入段（`codex:tool-policy`、`codex:deferred-tools`）、条件段（`plan:policy`）、工具数与 Schema 体积摘要，以及按会话动态生成的运行时上下文（`working-directory:current`、`sandbox:policy`、`approval:policy`、`subagent:identity`、可见工具的 `tool:*:depth`）。
+  - 所有非可编辑系统段与运行时上下文均支持逐项「启用 / 静音」（`disabledPromptSections`），包括 DSH 标记为 `required: true` 的 `working-directory:current`，可在 `assemble()` 与 `refreshContext()` 阶段干净抑制且不影响底层执行器工作目录。
+
 ## 0.3.5 (2026-11-29)
 
 - **移除主界面更新浮层**：

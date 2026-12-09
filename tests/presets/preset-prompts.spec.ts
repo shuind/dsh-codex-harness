@@ -356,4 +356,155 @@ describe('per-Agent current-preset prompt shadows', () => {
     await blank.publish()
     expect(acquireScope.mock.calls.map(call => call[0])).toEqual(['a', 'b'])
   })
+
+  it('lists runtime contexts, overlay sections, and mutes disabledPromptSections per Agent', async () => {
+    const h = await fixture()
+    const catalogA = await readPresetPromptCatalog(h.ctx, 'a')
+    expect(catalogA.sections.some(section => section.name === 'required:runtime' && section.kind === 'context')).toBe(true)
+    expect(catalogA.sections.some(section => section.name === 'optional:runtime' && section.kind === 'context')).toBe(true)
+    expect(catalogA.sections.find(section => section.name === 'host:policy')).toMatchObject({ editable: false, removable: true })
+    expect(catalogA.toolSummary).toMatchObject({ count: 1 })
+
+    const policy = await h.mount({
+      rules: [{ preset: 'a', replaceShell: false, replacePlan: false, disabledPromptSections: ['harness:identity', 'host:policy'] }],
+    })
+    const a = await h.prepare('a')
+    const b = await h.prepare('b')
+    await a.publish()
+    await b.publish()
+    const assembledA = await h.assemble(a.agent)
+    const assembledB = await h.assemble(b.agent)
+    expect(assembledA.sections.some(section => section.name === 'harness:identity')).toBe(false)
+    expect(assembledA.sections.some(section => section.name === 'host:policy')).toBe(false)
+    expect(assembledB.sections.some(section => section.name === 'host:policy')).toBe(true)
+    await policy.fiber.dispose()
+    expect((await h.assemble(a.agent)).sections.some(section => section.name === 'host:policy')).toBe(true)
+
+    for (const invalid of [[''], ['  padded  '], ['dup', 'dup']]) {
+      expect(() => applyPolicy(h.ctx, { rules: [{ preset: 'a', disabledPromptSections: invalid }] }))
+        .toThrow('invalid-disabled-prompt-section')
+    }
+  })
+
+  it('isolates a freehandCore preset to zero prompt and a single minimal shell tool while allowing explicit overrides', async () => {
+    const h = await fixture()
+    const expectedShell = process.platform === 'win32' ? 'pwsh' : 'bash'
+    await h.registry.register({
+      id: 'freehand-test',
+      plugins: [
+        { name: '@deepseek-ai/dsh-persona', config: { prefix: '', complete: true, includeRuntimeContext: false } },
+        { name: '@shuind/dsh-codex-harness', config: { globalEnhancements: false, codexCore: false, freehandCore: true } },
+      ],
+    })
+    const catalog = await readPresetPromptCatalog(h.ctx, 'freehand-test')
+    expect(catalog.sections.find(section => section.name === PREFIX)).toMatchObject({ text: '', complete: true, editable: true })
+    expect(catalog.sections.some(section => section.name === 'codex:base' || section.name === 'harness:identity')).toBe(false)
+    expect(catalog.toolSummary?.count).toBe(1)
+    expect(catalog.toolSummary?.schemaChars ?? 9999).toBeLessThan(800)
+
+    const policy = await h.mount({ rules: [] })
+    const agentDefault = await h.prepare('freehand-test')
+    await agentDefault.publish()
+    const defaultAssembled = await h.assemble(agentDefault.agent)
+    expect(renderPrompt(defaultAssembled)).toBe('')
+    expect(defaultAssembled.tools.map(tool => tool.name)).toEqual([expectedShell])
+
+    await policy.update({
+      rules: [{ preset: 'freehand-test', replaceShell: false, replacePlan: false, tools: [{ name: 'read', action: 'keep' }] }],
+    })
+    const agentOverridden = await h.prepare('freehand-test')
+    await agentOverridden.publish()
+    expect((await h.assemble(agentOverridden.agent)).tools.map(tool => tool.name).sort()).toEqual([expectedShell, 'read'].sort())
+  })
+
+  it('lists dynamic session-bound runtime contexts and mutes required contexts through assemble and refreshContext', async () => {
+    const h = await fixture()
+    // Mirror @deepseek-ai/dsh-working-directory: required: true, empty without agent, plus a prepend waterfall re-injector.
+    h.ctx.systemPrompt.context({
+      name: 'working-directory:current',
+      order: 100,
+      required: true,
+      interpolate: false,
+      text: context => context.agent === undefined ? '' : 'Current working directory: "/workspace".',
+    })
+    h.ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
+      if (context.agent === undefined) return next()
+      const assembly = await next()
+      const text = 'Current working directory: "/workspace".'
+      const entry = assembly.contexts.find(item => item.name === 'working-directory:current')
+      if (entry === undefined) assembly.contexts.unshift({ name: 'working-directory:current', text, interpolate: false })
+      else { entry.text = text; entry.interpolate = false }
+      return assembly
+    }, { prepend: true })
+    h.ctx.systemPrompt.context({
+      name: 'sandbox:policy',
+      order: 110,
+      text: context => context.agent === undefined ? '' : 'Current DSH file policy: workspace-write.',
+    })
+    h.ctx.systemPrompt.context({
+      name: 'approval:policy',
+      order: 115,
+      text: context => context.agent === undefined ? '' : 'Approval prompts are enabled.',
+    })
+    await h.registry.register({
+      id: 'freehand-ctx',
+      plugins: [
+        { name: '@deepseek-ai/dsh-persona', config: { prefix: '', complete: true, includeRuntimeContext: false } },
+        { name: '@shuind/dsh-codex-harness', config: { globalEnhancements: false, codexCore: false, freehandCore: true } },
+      ],
+    })
+
+    const catalogStandard = await readPresetPromptCatalog(h.ctx, 'a')
+    expect(catalogStandard.sections.find(s => s.name === 'working-directory:current')).toMatchObject({
+      kind: 'context',
+      removable: true,
+      label: 'Working directory',
+    })
+    expect(catalogStandard.sections.find(s => s.name === 'sandbox:policy')).toMatchObject({
+      kind: 'context',
+      removable: true,
+      label: 'Sandbox policy',
+    })
+    expect(catalogStandard.sections.find(s => s.name === 'approval:policy')).toMatchObject({
+      kind: 'context',
+      removable: true,
+      label: 'Approval policy',
+    })
+
+    const catalogFreehand = await readPresetPromptCatalog(h.ctx, 'freehand-ctx')
+    expect(catalogFreehand.sections.find(s => s.name === 'working-directory:current')).toMatchObject({
+      kind: 'context',
+      removable: true,
+    })
+    expect(catalogFreehand.sections.some(s => s.name === 'sandbox:policy' || s.name === 'approval:policy')).toBe(false)
+
+    const policy = await h.mount({
+      rules: [
+        { preset: 'a', replaceShell: false, replacePlan: false, disabledPromptSections: ['working-directory:current', 'sandbox:policy'] },
+        { preset: 'freehand-ctx', replaceShell: false, replacePlan: false, disabledPromptSections: ['working-directory:current', 'required:runtime'] },
+      ],
+    })
+    const agentA = await h.prepare('a')
+    const agentFreehand = await h.prepare('freehand-ctx')
+    await agentA.publish()
+    await agentFreehand.publish()
+
+    const assembledA = await h.assemble(agentA.agent)
+    expect(assembledA.contexts.some(c => c.name === 'working-directory:current')).toBe(false)
+    expect(assembledA.contexts.some(c => c.name === 'sandbox:policy')).toBe(false)
+    expect(assembledA.contexts.some(c => c.name === 'approval:policy')).toBe(true)
+    const refreshedA = h.ctx.systemPrompt.refreshContext(assembledA, { scope: agentA.agent, agent: agentA.agent })
+    expect(refreshedA.contexts.some(c => c.name === 'working-directory:current')).toBe(false)
+    expect(refreshedA.contexts.some(c => c.name === 'sandbox:policy')).toBe(false)
+    expect(refreshedA.contexts.some(c => c.name === 'approval:policy')).toBe(true)
+
+    const assembledFreehand = await h.assemble(agentFreehand.agent)
+    expect(assembledFreehand.contexts).toEqual([])
+    const refreshedFreehand = h.ctx.systemPrompt.refreshContext(assembledFreehand, { scope: agentFreehand.agent, agent: agentFreehand.agent })
+    expect(refreshedFreehand.contexts).toEqual([])
+
+    await policy.fiber.dispose()
+    const restoredFreehand = await h.assemble(agentFreehand.agent)
+    expect(restoredFreehand.contexts.some(c => c.name === 'working-directory:current')).toBe(true)
+  })
 })

@@ -3,15 +3,19 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
 import type {} from '@deepseek-ai/dsh-tools'
-import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { effectiveToolAction, legacyToolAction } from '../contracts/tool-policy-contract.ts'
 import type { LegacyCapabilities } from '../contracts/tool-policy-contract.ts'
 import { matchesPromptRevision } from '../presets/preset-prompt-catalog.ts'
 import type { PreparedPromptOverride } from '../presets/preset-prompt-catalog.ts'
 import { registerCodexExecAndPlan } from '../tools/exec-plan-tools.ts'
-import { ACTIVATE_TOOLS_NAME, readDefaultDeferredTools, readDefaultHiddenTools, yieldDeferredToolsOverlay } from './deferred-tools.ts'
+import {
+  ACTIVATE_TOOLS_NAME,
+  readDefaultAllowedTools,
+  readDefaultDeferredTools,
+  readDefaultHiddenTools,
+  yieldDeferredToolsOverlay,
+} from './deferred-tools.ts'
+import { computeOverlayToolPlan } from './overlay-plan.ts'
 import type { ResolvedRule } from './rule-resolver.ts'
-import { codexToolMetadata } from './tool-capabilities.ts'
 
 /**
  * Install only through an exact Agent scope. Replacement is deliberately limited
@@ -45,72 +49,16 @@ export function installOverlay(
     }
   }
 
-  // Explicit source choices override both legacy masks and category defaults.
-  // They can widen this rule's own allowlist, never another owner's restriction.
-  const allow = rule.allow === undefined ? undefined : new Set(rule.allow)
-  const deny = new Set(rule.deny)
-  let hasDeny = rule.deny !== undefined
-  for (const choice of rule.tools ?? []) {
-    if (choice.action === 'hide') {
-      deny.add(choice.name)
-      hasDeny = true
-      allow?.delete(choice.name)
-    } else {
-      deny.delete(choice.name)
-      allow?.add(choice.name)
-    }
-  }
-  const defaultHiddenSet = readDefaultHiddenTools(agent.ctx, agent)
-  for (const hiddenName of defaultHiddenSet ?? []) {
-    const visible = tools.get(hiddenName, agent)
-    if (visible !== undefined && tools.get(hiddenName, upstream) === visible
-      && !rule.tools?.some(choice => choice.name === hiddenName)) {
-      deny.add(hiddenName)
-      hasDeny = true
-      allow?.delete(hiddenName)
-    }
-  }
-  const defaultDeferredSet = readDefaultDeferredTools(agent.ctx, agent)
-  const actionFor = (name: string) => {
-    const definition = tools.get(name, agent)
-    const codexTool = definition === undefined ? undefined : codexToolMetadata(definition)
-    return effectiveToolAction(rule, name, {
-      legacyCapabilities,
-      ...(codexTool === undefined ? {} : { codexTool }),
-      ...(defaultDeferredSet?.has(name) ? { defaultDeferred: true } : {}),
-    })
-  }
-  // Preserve an old replacement whose shared Codex capability was off: its
-  // source stays hidden, but no unavailable adapter is installed. Explicit
-  // per-source replacements bypass that compatibility baseline as one plan.
-  for (const name of ['bash', 'pwsh', 'todo_write', 'edit', 'write']) {
-    const oldAction = legacyToolAction(rule, name)
-    if (tools.get(name, agent) !== undefined
-      && (oldAction === 'codex-exec' || oldAction === 'codex-plan' || oldAction === 'codex-patch')
-      && actionFor(name) === 'hide') {
-      deny.add(name)
-      hasDeny = true
-      allow?.delete(name)
-    }
-  }
-  const mask = {
-    ...(allow === undefined ? {} : { allow: [...allow] }),
-    ...(!hasDeny ? {} : { deny: [...deny] }),
-  }
-  const permitted = (tool: string): boolean => (allow === undefined || allow.has(tool)) && !deny.has(tool)
-  const shells = ['bash', 'pwsh'].filter(tool => actionFor(tool) === 'codex-exec'
-    && permitted(tool) && tools.get(tool, agent) !== undefined)
-  const plan = actionFor('todo_write') === 'codex-plan'
-    && permitted('todo_write') && tools.get('todo_write', agent) !== undefined
-  const patches = ['edit', 'write'].filter(tool => actionFor(tool) === 'codex-patch'
-    && permitted(tool) && tools.get(tool, agent) !== undefined)
-  const sources = [...shells, ...(plan ? ['todo_write'] : []), ...patches]
-  const deferredDefinitions: ToolDefinition[] = tools.definitions(upstream).filter(definition =>
-    definition.name !== ACTIVATE_TOOLS_NAME
-    && actionFor(definition.name) === 'defer'
-    && permitted(definition.name)
-    && !sources.includes(definition.name)
-    && tools.get(definition.name, agent) !== undefined)
+  const defaultHidden = readDefaultHiddenTools(agent.ctx, agent)
+  const defaultDeferred = readDefaultDeferredTools(agent.ctx, agent)
+  const defaultAllowed = readDefaultAllowedTools(agent.ctx, agent)
+  const computed = computeOverlayToolPlan(tools, agent, upstream, rule, legacyCapabilities, {
+    ...(defaultHidden === undefined ? {} : { hidden: defaultHidden }),
+    ...(defaultDeferred === undefined ? {} : { deferred: defaultDeferred }),
+    ...(defaultAllowed === undefined ? {} : { allowed: defaultAllowed }),
+  })
+  const { mask, shells, plan, patches, sources, deferredDefinitions, guidance } = computed
+  const disabledSections = new Set(rule.disabledPromptSections ?? [])
 
   for (const tool of sources) {
     const definition = tools.get(tool, agent)
@@ -148,16 +96,12 @@ export function installOverlay(
   if (patches.length > 0 && agent.ctx.get('fs') === undefined) {
     throw new Error('codex-tool-policy: builtin file-edit replacement requires the mounted fs capability')
   }
-  const needsPrompt = sources.length > 0 || deferredDefinitions.length > 0 || (preparedPrompts?.sections.length ?? 0) > 0
+  const needsPrompt = sources.length > 0 || deferredDefinitions.length > 0
+    || (preparedPrompts?.sections.length ?? 0) > 0 || disabledSections.size > 0
   const systemPrompt = needsPrompt ? agent.ctx.get('systemPrompt') : undefined
   if (needsPrompt && systemPrompt === undefined) {
     throw new Error('codex-tool-policy: replacements require the mounted systemPrompt service')
   }
-  const guidance = [
-    ...(shells.length === 0 ? [] : [`For this Agent, ${shells.join('/')} is replaced by exec_command and write_stdin. Follow their current schemas; command status uses exit_code (rendered as Process exited with code N), not the old shell status markers.`]),
-    ...(plan ? ['For this Agent, todo_write is replaced by update_plan. Follow its current schema; at most one plan item may be in_progress.'] : []),
-    ...(patches.length === 0 ? [] : [`For this Agent, ${patches.join('/')} is replaced by apply_patch. Edit or create files with Codex Begin/End Patch hunks instead of calling ${patches.join('/')}.`]),
-  ].join('\n')
 
   // These registrations and the helper have synchronous disposers. Yield exact
   // effects so a later refusal rolls back every earlier mask before it escapes.
@@ -185,6 +129,41 @@ export function installOverlay(
     }
     if (deferredDefinitions.length > 0) {
       yield* yieldDeferredToolsOverlay(tools, systemPrompt!, deferredDefinitions, agent)
+    }
+    if (disabledSections.size > 0) {
+      const disabledSectionNames = new Set<string>()
+      const disabledContextNames = new Set<string>()
+      for (const entry of disabledSections) {
+        if (entry.startsWith('context:')) {
+          const contextName = entry.slice('context:'.length)
+          if (contextName.length > 0) disabledContextNames.add(contextName)
+        } else {
+          disabledSectionNames.add(entry)
+          disabledContextNames.add(entry)
+        }
+      }
+      for (const contextName of disabledContextNames) {
+        try {
+          yield systemPrompt!.context({
+            name: contextName,
+            order: 0,
+            required: false,
+            interpolate: false,
+            text: '',
+          })
+        } catch {
+          // Ignore if this exact Agent scope already registered this context name.
+        }
+      }
+      yield agent.ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
+        const assembled = await next()
+        if (context.codexPresetPromptProbe === true) return assembled
+        return {
+          ...assembled,
+          sections: assembled.sections.filter(section => !disabledSectionNames.has(section.name)),
+          contexts: assembled.contexts.filter(entry => !disabledContextNames.has(entry.name)),
+        }
+      }, { prepend: true })
     }
   }, `codex-tool-policy:${rule.preset}`)
   return () => { void dispose() }

@@ -77,6 +77,7 @@ export const presetToolCatalogSchema = z.object({
     description: z.string(),
     conditional: z.boolean(),
     defaultDeferred: z.boolean().optional(),
+    defaultHidden: z.boolean().optional(),
     codexTool: z.object({
       capability: z.enum(['terminalToolsEnabled', 'planToolEnabled', 'patchToolEnabled']),
       presetEnabled: z.boolean(),
@@ -102,7 +103,14 @@ export const presetPromptCatalogSchema = z.object({
     complete: z.boolean().optional(),
     interpolate: z.boolean().optional(),
     reason: z.string().optional(),
+    kind: z.enum(['section', 'context', 'conditional']).optional(),
+    source: z.enum(['preset', 'overlay', 'host']).optional(),
+    removable: z.boolean().optional(),
   })).max(200),
+  toolSummary: z.object({
+    count: z.number().int().min(0),
+    schemaChars: z.number().int().min(0),
+  }).optional(),
 })
 
 function descriptor(
