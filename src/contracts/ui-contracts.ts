@@ -99,6 +99,9 @@ export interface ContextWindowBounds {
 }
 
 export const OPENAI_CODEX_MODEL_LIMITS: Readonly<Record<string, { readonly defaultTokens: number; readonly maxTokens: number }>> = {
+  'gpt-6.3-astra': { defaultTokens: 272_000, maxTokens: 872_000 },
+  'gpt-6.2-astra': { defaultTokens: 272_000, maxTokens: 872_000 },
+  'gpt-6.2-sol': { defaultTokens: 500_000, maxTokens: 872_000 },
   'gpt-6.1-sol': { defaultTokens: 500_000, maxTokens: 872_000 },
   'gpt-6.1-terra': { defaultTokens: 500_000, maxTokens: 872_000 },
   'gpt-6-astra': { defaultTokens: 272_000, maxTokens: 872_000 },

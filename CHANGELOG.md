@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.8 (2026-12-12)
+
+- **适配 `gpt-6.3-astra` 与 GPT-6.2 目录上下文边界**：
+  - 在内置 `OPENAI_CODEX_MODEL_LIMITS` 静态回退表中补充 `gpt-6.3-astra`（`272K / 872K`）、`gpt-6.2-astra`（`272K / 872K`）与 `gpt-6.2-sol`（`500K / 872K`），确保动态目录未就绪前与压缩修复上限均准确对齐。
+  - 直连 OpenAI Responses 远程压缩对 `reasoningEffort: "persistent"` 自动按官方协议映射为 `effort: "disabled"`，与 `dsh-codex-connect` 保持一致。
+
 ## 0.3.7 (2026-12-09)
 
 - **预设方案选择器默认跟随当前默认预设**：

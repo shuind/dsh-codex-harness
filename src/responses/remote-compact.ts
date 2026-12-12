@@ -213,6 +213,9 @@ function compactBody(
   const instructions = extractInstructions(ctx, options, messages)
   const tools = responsesTools(options.tools)
   const serviceTier = wireOptions.serviceTier ?? serviceTierOf(options)
+  const wireReasoningEffort = options.reasoningEffort === 'persistent'
+    ? 'disabled'
+    : options.reasoningEffort
   const body: JsonObject = {
     model: options.model,
     input: responsesInput(ctx, messages),
@@ -221,9 +224,9 @@ function compactBody(
     ...typeof options.sessionId === 'string' && options.sessionId.length > 0
       ? { prompt_cache_key: options.sessionId.slice(0, 64) }
       : {},
-    ...options.reasoningEffort === undefined
+    ...wireReasoningEffort === undefined
       ? {}
-      : { reasoning: isV2Responses ? { effort: options.reasoningEffort, summary: 'auto' } : { effort: options.reasoningEffort } },
+      : { reasoning: isV2Responses ? { effort: wireReasoningEffort, summary: 'auto' } : { effort: wireReasoningEffort } },
     ...isV2Responses ? {
       store: false,
       stream: true,

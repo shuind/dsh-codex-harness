@@ -15,6 +15,18 @@ import { ComposerControls, ContextWindowControl, isProModeEligible, ProModeContr
 
 describe('context window contracts and composer quick-adjust control', () => {
   it('resolves catalog defaults, ceilings, formatting, presets, and custom inputs', () => {
+    expect(resolveContextWindowBounds(OPENAI_CODEX_PROVIDER, 'gpt-6.3-astra')).toEqual({
+      defaultTokens: 272_000,
+      maxTokens: 872_000,
+    })
+    expect(resolveContextWindowBounds(OPENAI_CODEX_PROVIDER, 'gpt-6.2-astra')).toEqual({
+      defaultTokens: 272_000,
+      maxTokens: 872_000,
+    })
+    expect(resolveContextWindowBounds(OPENAI_CODEX_PROVIDER, 'gpt-6.2-sol')).toEqual({
+      defaultTokens: 500_000,
+      maxTokens: 872_000,
+    })
     expect(resolveContextWindowBounds(OPENAI_CODEX_PROVIDER, 'gpt-6.1-sol')).toEqual({
       defaultTokens: 500_000,
       maxTokens: 872_000,
@@ -235,6 +247,7 @@ describe('context window contracts and composer quick-adjust control', () => {
       t: (key: string) => key,
     }) as any
 
+    expect(isProModeEligible({ status: 'ready', current: { provider: 'openai', model: 'gpt-6.3-astra' } }, true)).toBe(true)
     expect(isProModeEligible({ status: 'ready', current: { provider: 'openai', model: 'gpt-6.2-sol' } }, true)).toBe(true)
     expect(isProModeEligible({ status: 'ready', current: { provider: 'openai', model: 'gpt-5.6-sol' } }, true)).toBe(true)
     expect(isProModeEligible({ status: 'ready', current: { provider: 'x', model: 'gpt-5.6-luna' } }, true, {

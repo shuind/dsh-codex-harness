@@ -540,4 +540,41 @@ describe('Codex remote compaction and stream repair', () => {
       globalThis.fetch = originalFetch
     }
   })
+
+  it('translates persistent reasoning effort to disabled on remote compaction requests', async () => {
+    const originalFetch = globalThis.fetch
+    let requestBody: Record<string, unknown> | undefined
+    globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init)
+      requestBody = JSON.parse(await request.text()) as Record<string, unknown>
+      return Response.json({ output: [{ type: 'compaction', encrypted_content: 'opaque-63' }] })
+    }
+    const ctx = {
+      get: (name: string) => name === 'settings'
+        ? { describe: () => [{ ns: 'llm-pi-ai', value: { providers: { openai: { api: 'openai-responses', baseURL: 'https://api.openai.com/v1', apiKeyEnv: 'K' } } } }] }
+        : name === 'credentials'
+          ? { resolve: async () => ({ value: 'secret' }) }
+          : undefined,
+      logger: { warn: () => {} },
+    } as unknown as Context
+    try {
+      const chunks = await collectChunks(remoteCompactStream(ctx, {
+        provider: 'openai',
+        model: 'gpt-6.3-astra',
+        reasoningEffort: 'persistent',
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: 'keep working' }] },
+          { role: 'user', content: [{ type: 'text', text: 'compact now' }] },
+        ],
+        purpose: 'compaction',
+      } as never, async function* () {}))
+      expect(requestBody).toMatchObject({
+        model: 'gpt-6.3-astra',
+        reasoning: { effort: 'disabled' },
+      })
+      expect(chunks).toContainEqual(expect.objectContaining({ type: 'finish', reason: { kind: 'stop' } }))
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
 })
