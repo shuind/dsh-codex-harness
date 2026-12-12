@@ -301,10 +301,9 @@ describe('Codex remote compaction and stream repair', () => {
     }
   })
 
-  it('presents diff/terminal cards, drops fc_ ids on custom_tool_call, rewrites zstd bodies, and fixes compact wire details', async () => {
+  it('presents diff cards, drops fc_ ids on custom_tool_call, rewrites zstd bodies, and fixes compact wire details', async () => {
     const { definitions } = mount()
     const patchTool = definitions.find(d => d.name === 'apply_patch')!
-    const execTool = definitions.find(d => d.name === 'exec_command')!
     const samplePatch = '*** Begin Patch\n*** Update File: a.ts\n@@\n-old\n+new\n*** End Patch'
     expect(patchTool.presentCall?.({ input: samplePatch })).toEqual({
       card: 'diff',
@@ -317,9 +316,6 @@ describe('Codex remote compaction and stream repair', () => {
       title: 'Apply patch (1 file)',
       diffs: [{ path: 'a.ts', oldText: 'old', newText: 'new' }],
     })
-    expect(execTool.presentCall?.({ cmd: 'sleep 10', run_in_background: true })).toMatchObject({ card: 'generic', kind: 'execute' })
-    expect(execTool.presentResult?.({ cmd: 'echo ok' }, { content: [], isError: false, meta: { output: 'ok\n', exitCode: 0 } }))
-      .toEqual({ card: 'terminal', output: 'ok\n', exitCode: 0 })
 
     // OpenAI function-call fc_* item ids are omitted on custom_tool_call replay.
     const replayed = rewriteCodexApplyPatchHistory({

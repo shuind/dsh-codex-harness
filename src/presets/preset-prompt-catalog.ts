@@ -209,7 +209,7 @@ async function previewWithOverlay(
     || (defaultDeferred !== undefined && defaultDeferred.size > 0)
     || defaultAllowed !== undefined
   const rule = saved ?? (hasDefaults
-    ? { preset, replaceShell: false, replacePlan: false, replacePatch: false }
+    ? { preset, replacePlan: false, replacePatch: false }
     : undefined)
   if (rule === undefined) return { assembly: baseline, overlaySections }
   const plan = computeOverlayToolPlan(tools, viewKey, leaseKey, rule, readLegacyCapabilities(ctx), {

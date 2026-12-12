@@ -18,13 +18,12 @@ export const Config: z<Config, Config, 'volatile'> = z.object({
     // Bare Schemastery arrays default to []; a union preserves omitted masks.
     allow: z.union([z.array(z.string())]).description('Inherited source names to keep. Omit for no allowlist; [] removes all inherited tools, including file tools.'),
     deny: z.union([z.array(z.string())]).description('Inherited source names to remove; unknown and Agent-local names are rejected.'),
-    replaceShell: z.boolean().default(true).description('Legacy default: replace permitted builtin bash/pwsh with exec_command/write_stdin. Explicit source choices override it; third-party name-specific policy is not transferred.'),
     replacePlan: z.boolean().default(true).description('Legacy default: replace permitted builtin todo_write with update_plan; explicit source choices override it.'),
     replacePatch: z.boolean().default(false).description('Legacy default: replace permitted builtin edit/write with apply_patch; explicit source choices override it.'),
     tools: z.union([z.array(z.object({
       name: z.string().required().description('Exact inherited source tool name.'),
-      action: z.union([z.const('keep'), z.const('hide'), z.const('defer'), z.const('codex-exec'), z.const('codex-plan'), z.const('codex-patch')]).required()
-        .description('Per-tool override: keep/hide/defer any inherited tool; codex-exec only for bash/pwsh, codex-plan only for todo_write, and codex-patch only for edit/write.'),
+      action: z.union([z.const('keep'), z.const('hide'), z.const('defer'), z.const('codex-plan'), z.const('codex-patch')]).required()
+        .description('Per-tool override: keep/hide/defer any inherited tool; codex-plan only for todo_write, and codex-patch only for edit/write.'),
     }))]).description('Individual source choices, overriding allow/deny and legacy replacement defaults. Omission preserves legacy behavior.'),
     promptOverrides: z.union([z.array(z.object({
       name: z.union(PRESET_PROMPT_NAMES.map(name => z.const(name))).required(),
@@ -38,7 +37,6 @@ export const Config: z<Config, Config, 'volatile'> = z.object({
 export type ToolPolicyConfigSource = Config | ReturnType<typeof Config>
 
 export interface ResolvedRule extends ToolPolicyRule {
-  readonly replaceShell: boolean
   readonly replacePlan: boolean
   readonly replacePatch: boolean
 }
@@ -58,14 +56,13 @@ function resolveToolChoices(input: readonly ToolActionRule[] | undefined): reado
       throw new Error(`codex-tool-policy: duplicate tool choice ${JSON.stringify(choice.name)}`)
     }
     seen.add(choice.name)
-    if (!['keep', 'hide', 'defer', 'codex-exec', 'codex-plan', 'codex-patch'].includes(choice.action)) {
+    if (!['keep', 'hide', 'defer', 'codex-plan', 'codex-patch'].includes(choice.action)) {
       throw new TypeError(`codex-tool-policy: invalid action for source tool ${JSON.stringify(choice.name)}`)
     }
     if (choice.action === 'defer' && choice.name === ACTIVATE_TOOLS_NAME) {
       throw new Error(`codex-tool-policy: cannot defer reserved tool ${JSON.stringify(ACTIVATE_TOOLS_NAME)}`)
     }
-    if (choice.action === 'codex-exec' && choice.name !== 'bash' && choice.name !== 'pwsh'
-      || choice.action === 'codex-plan' && choice.name !== 'todo_write'
+    if (choice.action === 'codex-plan' && choice.name !== 'todo_write'
       || choice.action === 'codex-patch' && choice.name !== 'edit' && choice.name !== 'write') {
       throw new Error(`codex-tool-policy: unsupported replacement ${JSON.stringify(choice.action)} for source tool ${JSON.stringify(choice.name)}`)
     }
@@ -122,7 +119,7 @@ export function resolveRules(config: Config): ReadonlyMap<string, ResolvedRule> 
         throw new TypeError(`codex-tool-policy: ${key} must be an array of non-empty tool names`)
       }
     }
-    for (const key of ['replaceShell', 'replacePlan', 'replacePatch'] as const) {
+    for (const key of ['replacePlan', 'replacePatch'] as const) {
       if (rule[key] !== undefined && typeof rule[key] !== 'boolean') {
         throw new TypeError(`codex-tool-policy: ${key} must be a boolean`)
       }
@@ -134,7 +131,6 @@ export function resolveRules(config: Config): ReadonlyMap<string, ResolvedRule> 
       preset: rule.preset,
       ...(rule.allow === undefined ? {} : { allow: [...rule.allow] }),
       ...(rule.deny === undefined ? {} : { deny: [...rule.deny] }),
-      replaceShell: rule.replaceShell !== false,
       replacePlan: rule.replacePlan !== false,
       replacePatch: rule.replacePatch === true,
       ...(choices === undefined ? {} : { tools: choices }),

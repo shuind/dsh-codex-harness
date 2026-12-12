@@ -6,7 +6,7 @@ import type {} from '@deepseek-ai/dsh-tools'
 import type { LegacyCapabilities } from '../contracts/tool-policy-contract.ts'
 import { matchesPromptRevision } from '../presets/preset-prompt-catalog.ts'
 import type { PreparedPromptOverride } from '../presets/preset-prompt-catalog.ts'
-import { registerCodexExecAndPlan } from '../tools/exec-plan-tools.ts'
+import { registerCodexPlanAndPatch } from '../tools/exec-plan-tools.ts'
 import {
   ACTIVATE_TOOLS_NAME,
   readDefaultAllowedTools,
@@ -57,7 +57,7 @@ export function installOverlay(
     ...(defaultDeferred === undefined ? {} : { deferred: defaultDeferred }),
     ...(defaultAllowed === undefined ? {} : { allowed: defaultAllowed }),
   })
-  const { mask, shells, plan, patches, sources, deferredDefinitions, guidance } = computed
+  const { mask, plan, patches, sources, deferredDefinitions, guidance } = computed
   const disabledSections = new Set(rule.disabledPromptSections ?? [])
 
   for (const tool of sources) {
@@ -80,7 +80,6 @@ export function installOverlay(
     }
   }
   const additions = [
-    ...(shells.length > 0 ? ['exec_command', 'write_stdin'] : []),
     ...(plan ? ['update_plan'] : []),
     ...(patches.length > 0 ? ['apply_patch'] : []),
     ...(deferredDefinitions.length > 0 ? [ACTIVATE_TOOLS_NAME] : []),
@@ -89,9 +88,6 @@ export function installOverlay(
     if (tools.get(tool, agent) !== undefined) {
       throw new Error(`codex-tool-policy: replacement tool ${JSON.stringify(tool)} already exists; refusing to shadow another implementation`)
     }
-  }
-  if (shells.length > 0 && agent.ctx.get('shell') === undefined) {
-    throw new Error('codex-tool-policy: builtin shell replacement requires the mounted shell capability')
   }
   if (patches.length > 0 && agent.ctx.get('fs') === undefined) {
     throw new Error('codex-tool-policy: builtin file-edit replacement requires the mounted fs capability')
@@ -123,8 +119,8 @@ export function installOverlay(
           throw new Error(`codex-tool-policy: cannot hide Agent-local source tool ${JSON.stringify(tool)}`)
         }
       }
-      yield registerCodexExecAndPlan(agent.ctx, { terminal: shells.length > 0, plan, patch: patches.length > 0,
-        capabilityAuthority: { terminalToolsEnabled: shells.length > 0, planToolEnabled: plan, patchToolEnabled: patches.length > 0 } })
+      yield registerCodexPlanAndPatch(agent.ctx, { plan, patch: patches.length > 0,
+        capabilityAuthority: { planToolEnabled: plan, patchToolEnabled: patches.length > 0 } })
       yield systemPrompt!.section({ name: 'codex:tool-policy', order: 1015, text: guidance })
     }
     if (deferredDefinitions.length > 0) {

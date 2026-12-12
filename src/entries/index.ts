@@ -51,12 +51,10 @@ import { installHostedWebSearch, hostedWebSearchStream } from '../responses/fetc
 import { hasDirectResponsesCompactRoute, remoteCompactStream } from '../responses/remote-compact.ts'
 import { repairLegacyPiAiContextOverflow } from '../responses/sse-diagnostics.ts'
 import {
-  DEFAULT_MAX_OUTPUT_BYTES,
-  registerCodexExecAndPlan,
-  registerExecTools,
+  registerCodexPlanAndPatch,
   registerPlanTool,
 } from '../tools/exec-plan-tools.ts'
-import type { CodexExecAndPlanOptions } from '../tools/exec-plan-tools.ts'
+import type { CodexPlanAndPatchOptions } from '../tools/exec-plan-tools.ts'
 import { registerPatchTool } from '../tools/patch-tool.ts'
 import { registerFreehandShellTool } from '../tools/freehand-shell.ts'
 import { installCodexSubagent } from '../tools/codex-subagent.ts'
@@ -71,8 +69,8 @@ export {
 }
 export { CODEX_SETTINGS_NAMESPACE, CODEX_SETTINGS_SCHEMA } from '../contracts/settings.ts'
 export type { CodexSettings }
-export { registerCodexExecAndPlan }
-export type { CodexExecAndPlanOptions }
+export { registerCodexPlanAndPatch }
+export type { CodexPlanAndPatchOptions }
 export {
   enrichCodexModel,
   syncCodexContextWindow,
@@ -87,22 +85,14 @@ export type { CodexRequestConfig, CodexModelProfile }
 export const name = 'codex'
 export const inject = ['tools', 'systemPrompt', 'shell', 'fs', 'llm', 'credentials', 'settings']
 
-/** Configuration for the Codex shell result bridge. */
+/** Configuration for the Codex harness plugin. */
 export interface Config {
   /** Install request/transport/activity enhancements for every agent scope. */
   globalEnhancements?: boolean
-  /** Install the Codex operating prompt and four core tools in this scope. */
+  /** Install the Codex operating prompt and core tools (`apply_patch`, `update_plan`) in this scope. */
   codexCore?: boolean
   /** Isolate this preset to a single shell tool (`bash` / `pwsh`) by default. */
   freehandCore?: boolean
-  /** Default wait before a pipe-backed command yields a session id. */
-  defaultYieldTimeMs?: number
-  /** Default wait for an empty `write_stdin` poll. */
-  pollYieldTimeMs?: number
-  /** Default wait for a non-empty `write_stdin` send. */
-  writeYieldTimeMs?: number
-  /** Maximum output retained in one canonical result, in UTF-8 bytes. */
-  maxOutputBytes?: number
   /** Send GPT Responses requests with the native hosted web_search tool first. */
   hostedWebSearch?: boolean
   /** Use the provider's /responses/compact endpoint before local compaction. */
@@ -113,7 +103,6 @@ export interface Config {
   presetPrompt?: string
   /** Per-preset Codex capability overrides. Omitted values follow shared settings. */
   promptEnabled?: boolean
-  terminalToolsEnabled?: boolean
   patchToolEnabled?: boolean
   planToolEnabled?: boolean
   hostedWebSearchEnabled?: boolean
@@ -126,21 +115,16 @@ export interface Config {
   webSurfacePrompt?: string
 }
 
-/** Runtime configuration schema for the Codex tool bridge. */
+/** Runtime configuration schema for the Codex harness plugin. */
 export const Config: z<Config> = z.object({
   globalEnhancements: z.boolean().default(true),
   codexCore: z.boolean().default(true),
   freehandCore: z.boolean().default(false),
-  defaultYieldTimeMs: z.number().step(1).min(0).default(10_000),
-  pollYieldTimeMs: z.number().step(1).min(0).default(5_000),
-  writeYieldTimeMs: z.number().step(1).min(0).default(250),
-  maxOutputBytes: z.number().step(1).min(1).default(DEFAULT_MAX_OUTPUT_BYTES),
   hostedWebSearch: z.boolean().default(true),
   remoteCompact: z.boolean().default(true),
   systemPrompt: z.string().default(DEFAULT_CODEX_SYSTEM_PROMPT),
   presetPrompt: z.string(),
   promptEnabled: z.boolean(),
-  terminalToolsEnabled: z.boolean(),
   patchToolEnabled: z.boolean(),
   planToolEnabled: z.boolean(),
   hostedWebSearchEnabled: z.boolean(),
@@ -156,10 +140,6 @@ export function apply(ctx: Context, config: Config = {}): void {
     globalEnhancements: config.globalEnhancements ?? true,
     codexCore: config.codexCore ?? true,
     freehandCore: config.freehandCore ?? false,
-    defaultYieldTimeMs: config.defaultYieldTimeMs ?? 10_000,
-    pollYieldTimeMs: config.pollYieldTimeMs ?? 5_000,
-    writeYieldTimeMs: config.writeYieldTimeMs ?? 250,
-    maxOutputBytes: config.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES,
     hostedWebSearch: config.hostedWebSearch ?? true,
     remoteCompact: config.remoteCompact ?? true,
     systemPrompt: config.systemPrompt ?? DEFAULT_CODEX_SYSTEM_PROMPT,
@@ -190,19 +170,12 @@ export function apply(ctx: Context, config: Config = {}): void {
     return {
       ...shared,
       ...(config.promptEnabled === undefined ? {} : { promptEnabled: config.promptEnabled }),
-      ...(config.terminalToolsEnabled === undefined ? {} : { terminalToolsEnabled: config.terminalToolsEnabled }),
       ...(config.patchToolEnabled === undefined ? {} : { patchToolEnabled: config.patchToolEnabled }),
       ...(config.planToolEnabled === undefined ? {} : { planToolEnabled: config.planToolEnabled }),
       ...(config.hostedWebSearchEnabled === undefined ? {} : { hostedWebSearchEnabled: config.hostedWebSearchEnabled }),
       ...(config.remoteCompactionEnabled === undefined ? {} : { remoteCompactionEnabled: config.remoteCompactionEnabled }),
     }
   } }
-  const execConfig = {
-    ...resolved,
-    currentSettings: codexSettings.current,
-    presetEnabled: config.terminalToolsEnabled !== false,
-    presetOverridesLegacy: config.terminalToolsEnabled !== undefined,
-  }
 
   if (resolved.globalEnhancements) {
     // Native presets reject host services in their isolated composition.
@@ -232,6 +205,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       }, 'codex: Responses transport wrapper')
     }
     ctx.on('llm/stream', ((options: any, next: any) => {
+      if (!isGptModel(options.model) || (options.purpose !== undefined && options.purpose !== 'compaction')) return next()
       const settings = codexSettings.current()
       const isCodexConnect = options.provider === 'openai-codex'
       const sessionId = typeof options.sessionId === 'string'
@@ -239,11 +213,11 @@ export function apply(ctx: Context, config: Config = {}): void {
         : options.sessionId !== undefined && options.sessionId !== null
           ? String(options.sessionId)
           : undefined
-      const llmProviders = readHostSettings<{ providers?: LlmProvidersMap }>(ctx, 'llm-pi-ai')?.providers
       const proModeEnabled = options.purpose === undefined
         && !isCodexConnect
-        && isOfficialOpenAiApiRoute(options.provider, options.model, llmProviders)
         && proModeStore.get(sessionId)
+        && isOfficialOpenAiApiRoute(options.provider, options.model,
+          readHostSettings<{ providers?: LlmProvidersMap }>(ctx, 'llm-pi-ai')?.providers)
       const contextWindow = options.contextWindow ?? (isCodexConnect ? undefined : settings.contextWindow)
       const modelMax = typeof options.model === 'string'
         ? OPENAI_CODEX_MODEL_LIMITS[options.model]?.maxTokens
@@ -255,13 +229,13 @@ export function apply(ctx: Context, config: Config = {}): void {
           : contextWindow
       const serviceTier: string | undefined = options.serviceTier ?? (!isCodexConnect && settings.fast ? 'priority' : undefined)
       const trustedCheckpoints = Array.isArray(options.messages) ? collectTrustedCompactionMarkers(options.messages) : undefined
-      const compactionMode = codexCompactionMode()
       const legacySafeNext = () => repairLegacyPiAiContextOverflow(
         next(),
         options.model,
         repairCeiling,
       )
-      if (options.purpose === 'compaction' && isGptModel(options.model)) {
+      if (options.purpose === 'compaction') {
+        const compactionMode = codexCompactionMode()
         if (compactionMode === 'local') {
           const localOptions = withExplicitLocalCompactionInstruction(options)
           if (localOptions !== options) {
@@ -289,20 +263,21 @@ export function apply(ctx: Context, config: Config = {}): void {
         }
         return legacySafeNext()
       }
-      if (options.purpose === undefined && isGptModel(options.model)) {
-        return repairLegacyPiAiContextOverflow(
-          hostedWebSearchStream(next, {
-            ...serviceTier === undefined ? {} : { serviceTier },
-            ...proModeEnabled ? { reasoningMode: 'pro' as const, backgroundStream: true } : {},
-            hostedWebSearch: !isCodexConnect && resolved.hostedWebSearch && settings.hostedWebSearchEnabled,
-            customApplyPatch: settings.patchToolEnabled,
-            ...trustedCheckpoints === undefined ? {} : { trustedCheckpoints },
-          }),
-          options.model,
-          repairCeiling,
-        )
-      }
-      return next()
+      // Connect serializes only declared tools. Single-shell presets need no
+      // apply_patch rewrite, so the fetch wrapper can forward zstd bodies as-is.
+      const customApplyPatch = settings.patchToolEnabled && (!isCodexConnect || !Array.isArray(options.tools)
+        || options.tools.some((tool: { name: string }) => tool.name === 'apply_patch'))
+      return repairLegacyPiAiContextOverflow(
+        hostedWebSearchStream(next, {
+          ...serviceTier === undefined ? {} : { serviceTier },
+          ...proModeEnabled ? { reasoningMode: 'pro' as const, backgroundStream: true } : {},
+          hostedWebSearch: !isCodexConnect && resolved.hostedWebSearch && settings.hostedWebSearchEnabled,
+          customApplyPatch,
+          ...trustedCheckpoints === undefined ? {} : { trustedCheckpoints },
+        }),
+        options.model,
+        repairCeiling,
+      )
     }) as any)
   }
 
@@ -342,7 +317,6 @@ export function apply(ctx: Context, config: Config = {}): void {
         ? resolveCodexSystemPrompt(codexSettings.current().systemPrompt)
         : '',
     })
-    registerExecTools(ctx, execConfig)
     registerPatchTool(ctx, codexSettings.current, config.patchToolEnabled !== false, undefined, config.patchToolEnabled !== undefined)
     registerPlanTool(ctx, codexSettings.current, config.planToolEnabled !== false, undefined, config.planToolEnabled !== undefined)
   }

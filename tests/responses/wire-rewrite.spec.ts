@@ -387,11 +387,39 @@ describe('Codex Responses wire rewrites', () => {
     }])
   })
 
-  it('matches only GPT-5.6/6+ non-legacy-pro models for API Pro mode and injects reasoning.mode cleanly', () => {
-    for (const model of ['gpt-5.6-sol', 'gpt-5.6-luna', 'gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.2-sol', 'openai/gpt-6.2-sol']) {
+  it('matches only verified Pro-capable GPT-5.6–6.2 models (and dated snapshots) for API Pro mode and injects reasoning.mode cleanly', () => {
+    for (const model of [
+      'gpt-5.6-sol',
+      'gpt-5.6-terra',
+      'gpt-5.6-luna',
+      'gpt-6-astra',
+      'gpt-6-sol',
+      'gpt-6-luna',
+      'gpt-6.1-sol',
+      'gpt-6.1-terra',
+      'gpt-6.2-astra',
+      'gpt-6.2-sol',
+      'gpt-6.2-sol-2026-11-17',
+      'openai/gpt-6.2-sol',
+      'GPT-6.2-Astra',
+    ]) {
       expect(supportsApiProMode(model)).toBe(true)
     }
-    for (const model of ['gpt-5.4', 'gpt-5.5', 'gpt-5.4-pro', 'gpt-5.5-pro', 'gpt-5.4-pro-2026-03-05', 'gpt-4o', 'deepseek-chat', '']) {
+    for (const model of [
+      'gpt-6.3-astra',
+      'gpt-6.3-astra-2026-12-12',
+      'gpt-5.6-cyber',
+      'gpt-6.2-sol-pro',
+      'gpt-5.6-sol-pro',
+      'gpt-5.4',
+      'gpt-5.5',
+      'gpt-5.4-pro',
+      'gpt-5.5-pro',
+      'gpt-5.4-pro-2026-03-05',
+      'gpt-4o',
+      'deepseek-chat',
+      '',
+    ]) {
       expect(supportsApiProMode(model)).toBe(false)
     }
 
@@ -424,7 +452,9 @@ describe('Codex Responses wire rewrites', () => {
       reasoning: { effort: 'high', mode: 'standard' },
     })
 
-    // Never injects reasoning.mode on legacy standalone -pro or older GPT models.
+    // Never injects reasoning.mode on non-Pro models (gpt-6.3-astra, cyber, legacy -pro, older GPT).
+    expect(applyRequestWireOptions({ model: 'gpt-6.3-astra' }, { reasoningMode: 'pro' })).toEqual({ model: 'gpt-6.3-astra' })
+    expect(applyRequestWireOptions({ model: 'gpt-5.6-cyber' }, { reasoningMode: 'pro' })).toEqual({ model: 'gpt-5.6-cyber' })
     expect(applyRequestWireOptions({ model: 'gpt-5.4-pro' }, { reasoningMode: 'pro' })).toEqual({ model: 'gpt-5.4-pro' })
     expect(applyRequestWireOptions({ model: 'gpt-5.4' }, { reasoningMode: 'pro' })).toEqual({ model: 'gpt-5.4' })
   })

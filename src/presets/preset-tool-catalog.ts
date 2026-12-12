@@ -34,13 +34,10 @@ export async function readPresetToolCatalog(ctx: Context, preset: string): Promi
       tools: definitions.map(definition => {
         const conditional = tools.executable(definition.name, key) !== definition
         const replacements: PresetToolReplacement[] = []
-        const action = definition.name === 'bash' || definition.name === 'pwsh' ? 'codex-exec'
-          : definition.name === 'todo_write' ? 'codex-plan'
+        const action = definition.name === 'todo_write' ? 'codex-plan'
           : definition.name === 'edit' || definition.name === 'write' ? 'codex-patch' : undefined
         if (action !== undefined) {
-          const targets = action === 'codex-exec' ? ['exec_command', 'write_stdin']
-            : action === 'codex-plan' ? ['update_plan']
-            : ['apply_patch']
+          const targets = action === 'codex-plan' ? ['update_plan'] : ['apply_patch']
           const reason = conditional ? 'conditional' as const
             : targets.some(target => names.has(target)) ? 'target-exists' as const : undefined
           replacements.push({ action, tools: targets, available: reason === undefined,

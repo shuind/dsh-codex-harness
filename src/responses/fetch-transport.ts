@@ -12,13 +12,9 @@ import {
 import { captureCodexErrors } from './sse-diagnostics.ts'
 import {
   applyRequestWireOptions,
-  canRewriteApplyPatchHistory,
-  hasFunctionApplyPatchTool,
-  hasRemoteCompaction,
-  hasWebSearchTool,
   isNativeCompactionTriggerBody,
   replaceRemoteCompactions,
-  rewriteCodexResponsesBody,
+  rewriteCodexTools,
 } from './wire-rewrite.ts'
 import type { CodexRequestWireOptions, JsonObject } from './wire-rewrite.ts'
 
@@ -126,7 +122,11 @@ function isZstdEncoded(headers: Headers): boolean {
   return headers.get('content-encoding')?.split(',').some(value => value.trim().toLowerCase() === 'zstd') === true
 }
 
-async function parseResponsesBody(request: Request): Promise<JsonObject> {
+async function parseResponsesBody(request: Request, rawBody?: BodyInit | null): Promise<JsonObject> {
+  // Avoid teeing and decoding a body we already have as a JSON string.
+  if (typeof rawBody === 'string' && !isZstdEncoded(request.headers) && !rawBody.startsWith('\uFEFF')) {
+    return JSON.parse(rawBody.toWellFormed()) as JsonObject
+  }
   if (isZstdEncoded(request.headers) && typeof zstdDecompressSync === 'function') {
     const compressed = Buffer.from(await request.clone().arrayBuffer())
     return JSON.parse(zstdDecompressSync(compressed).toString('utf8')) as JsonObject
@@ -152,12 +152,7 @@ function jsonRequest(request: Request, body: JsonObject): Request {
       headers.delete('content-encoding')
     }
   }
-  return new Request(request.url, {
-    method: request.method,
-    headers,
-    body: encodedBody,
-    signal: request.signal,
-  })
+  return new Request(request, { headers, body: encodedBody })
 }
 
 /**
@@ -172,13 +167,19 @@ function installGlobalHostedWebSearchPatch(): () => void {
     const options = HOSTED_REQUESTS.getStore()
     if (options === undefined) return original(input, init)
     if (!isResponsesRequest(requestUrlOf(input))) return original(input, init)
+    // A scoped request can still need SSE diagnostics without any wire changes.
+    if (options.hostedWebSearch === false && options.customApplyPatch === false
+      && options.serviceTier === undefined && options.reasoningMode !== 'pro'
+      && options.trustedCheckpoints?.size === 0) {
+      return captureCodexErrors(await original(input, init))
+    }
     const request = new Request(input, init)
     const requestAndCapture = async (target: RequestInfo | URL, requestInit?: RequestInit): Promise<Response> =>
       captureCodexErrors(await original(target, requestInit))
 
     let body: JsonObject
     try {
-      body = await parseResponsesBody(request)
+      body = await parseResponsesBody(request, init?.body)
     } catch {
       return requestAndCapture(request)
     }
@@ -199,31 +200,18 @@ function installGlobalHostedWebSearchPatch(): () => void {
         : response
       return captureCodexErrors(wrapped)
     }
-    const baseBody = isGptModel(transportBody.model) && hasRemoteCompaction(transportBody, options.trustedCheckpoints)
-      ? replaceRemoteCompactions(transportBody, options.trustedCheckpoints)
-      : transportBody
+    const sendBody = (target: JsonObject): Promise<Response> =>
+      sendResponsesRequest(target === body ? request : jsonRequest(request, target))
+    if (!isGptModel(transportBody.model)) return sendBody(transportBody)
+    const baseBody = replaceRemoteCompactions(transportBody, options.trustedCheckpoints)
     const key = capabilityKey(request.url, baseBody.model)
     const activeOptions = effectiveWireOptions(key, options)
+    const { body: hostedBody, usesHostedWebSearch, usesCustomApplyPatch } = rewriteCodexTools(baseBody, activeOptions)
+    if (!usesHostedWebSearch && !usesCustomApplyPatch) return sendBody(baseBody)
 
-    const usesHostedWebSearch = isGptModel(baseBody.model)
-      && activeOptions.hostedWebSearch !== false
-      && hasWebSearchTool(baseBody)
-    const usesCustomApplyPatch = isGptModel(baseBody.model)
-      && activeOptions.customApplyPatch !== false
-      && hasFunctionApplyPatchTool(baseBody)
-      && canRewriteApplyPatchHistory(baseBody)
-
-    if (!usesHostedWebSearch && !usesCustomApplyPatch) {
-      return baseBody === body
-        ? sendResponsesRequest(request)
-        : sendResponsesRequest(jsonRequest(request, baseBody))
-    }
-
-    const hostedBody = rewriteCodexResponsesBody(baseBody, activeOptions)
+    // Keep the original request untouched. Serialize/compress a fallback only on rejection.
+    const sendPlainFallback = (): Promise<Response> => sendBody(baseBody)
     const hostedRequest = jsonRequest(request, hostedBody)
-    const fallbackRequest = baseBody === body ? request.clone() : jsonRequest(request, baseBody)
-    const sendPlainFallback = (): Promise<Response> => sendResponsesRequest(fallbackRequest)
-
     let response: Response
     try {
       response = await sendResponsesRequest(hostedRequest)
@@ -248,9 +236,7 @@ function installGlobalHostedWebSearchPatch(): () => void {
         mentionsWebSearch ? { hostedWebSearch: false } : { customApplyPatch: false },
       )
       try {
-        const reducedResponse = await sendResponsesRequest(
-          jsonRequest(request, rewriteCodexResponsesBody(baseBody, reducedOptions)),
-        )
+        const reducedResponse = await sendBody(rewriteCodexTools(baseBody, reducedOptions).body)
         if (reducedResponse.ok) return reducedResponse
         const secondErrorText = await reducedResponse.clone().text().catch(() => '')
         if (!shouldFallbackResponse(reducedResponse, secondErrorText)) return reducedResponse

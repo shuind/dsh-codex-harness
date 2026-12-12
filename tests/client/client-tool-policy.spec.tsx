@@ -40,9 +40,9 @@ const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(
 const registered: PresetToolEntry[] = [
   { name: 'read', description: 'Read file contents', conditional: false, replacements: [] },
   { name: 'write', description: 'Write a file', conditional: false, replacements: [{ action: 'codex-patch', tools: ['apply_patch'], available: true }] },
-  { name: 'pwsh', description: 'Execute PowerShell', conditional: false, replacements: [{ action: 'codex-exec', tools: ['exec_command', 'write_stdin'], available: true }] },
+  { name: 'pwsh', description: 'Execute PowerShell', conditional: false, replacements: [] },
   { name: 'todo_write', description: 'Write a plan', conditional: false, replacements: [{ action: 'codex-plan', tools: ['update_plan'], available: true }] },
-  { name: 'bash', description: 'Conditional shell', conditional: true, replacements: [{ action: 'codex-exec', tools: ['exec_command', 'write_stdin'], available: false, reason: 'conditional' }] },
+  { name: 'edit', description: 'Conditional edit', conditional: true, replacements: [{ action: 'codex-patch', tools: ['apply_patch'], available: false, reason: 'conditional' }] },
   { name: 'custom_tool', description: 'A real custom action', conditional: false, replacements: [] },
 ]
 const inventory = (preset: string, tools = registered): PresetToolCatalog => ({ preset, registeredOnly: true, tools })
@@ -83,12 +83,12 @@ describe('target-scoped tool plans', () => {
     expect(button(tree, 'toolPolicySave').props.disabled).toBe(true); expect(ui.mutate).not.toHaveBeenCalled()
   })
 
-  it('changes only one tool via 1-click pills, keeps exec targets together, and removes a redundant new rule', async () => {
+  it('changes only one tool via 1-click pills and removes a redundant new rule', async () => {
     const ui = editor(); let tree = await ui.ready()
-    expect(actionButton(tree, 'pwsh', 'codex-exec')?.props.title).toBe('exec_command + write_stdin')
-    pickAction(tree, 'pwsh', 'codex-exec'); tree = ui.render()
-    expect(chosenAction(tree, 'todo_write')).toBe('keep'); expect(chosenAction(tree, 'read')).toBe('keep')
-    submit(tree); await settle(); expect(saved(ui)).toEqual([{ preset: 'standard', replaceShell: false, replacePlan: false, tools: [{ name: 'pwsh', action: 'codex-exec' }] }])
+    expect(actionButton(tree, 'todo_write', 'codex-plan')?.props.title).toBe('update_plan')
+    pickAction(tree, 'todo_write', 'codex-plan'); tree = ui.render()
+    expect(chosenAction(tree, 'pwsh')).toBe('keep'); expect(chosenAction(tree, 'read')).toBe('keep')
+    submit(tree); await settle(); expect(saved(ui)).toEqual([{ preset: 'standard', replacePlan: false, tools: [{ name: 'todo_write', action: 'codex-plan' }] }])
     tree = await navigate(ui, 'minimal'); pickAction(tree, 'read', 'hide'); tree = ui.render()
     pickAction(tree, 'read', 'keep'); tree = ui.render(); submit(tree); await settle()
     expect(saved(ui, 1)).toEqual(saved(ui))
@@ -99,7 +99,7 @@ describe('target-scoped tool plans', () => {
     const ui = editor([untouched]); let tree = await ui.ready(); pickAction(tree, 'read', 'hide')
     tree = await navigate(ui, 'minimal'); pickAction(tree, 'todo_write', 'codex-plan')
     tree = await navigate(ui, 'standard'); submit(tree); await settle()
-    expect(saved(ui)).toEqual([untouched, { preset: 'standard', replaceShell: false, replacePlan: false, tools: [{ name: 'read', action: 'hide' }] }])
+    expect(saved(ui)).toEqual([untouched, { preset: 'standard', replacePlan: false, tools: [{ name: 'read', action: 'hide' }] }])
     expect(ui.mutate.mock.calls[0]![1]).toBe(7)
     tree = await navigate(ui, 'minimal'); expect(chosenAction(tree, 'todo_write')).toBe('codex-plan'); submit(tree); await settle()
     expect(saved(ui, 1)).toHaveLength(3); expect(saved(ui, 1)[0]).toEqual(untouched); expect(ui.mutate.mock.calls[1]![1]).toBe(8)
@@ -111,7 +111,7 @@ describe('target-scoped tool plans', () => {
   })
 
   it.each([true, false])('keeps another selected preset during a pending tool save, with target-labelled status (%s)', async accepted => {
-    const ui = editor([{ preset: 'standard', replaceShell: false, replacePlan: false, tools: [{ name: 'read', action: 'hide' }] }]); let tree = await ui.ready()
+    const ui = editor([{ preset: 'standard', replacePlan: false, tools: [{ name: 'read', action: 'hide' }] }]); let tree = await ui.ready()
     pickAction(tree, 'write', 'hide'); tree = ui.render(); let finish!: () => void
     ui.mutate.mockImplementationOnce((ops: any[]) => new Promise<boolean>(resolve => { finish = () => {
       if (accepted) ui.snapshot({ revision: 8, value: { rules: ops[0].value } }); resolve(accepted)
@@ -123,7 +123,7 @@ describe('target-scoped tool plans', () => {
   })
 
   it('summarizes only this draft’s tool changes and preserves preset context across YAML sub-view', async () => {
-    const ui = editor([{ preset: 'standard', replaceShell: false, replacePlan: false, tools: [{ name: 'read', action: 'hide' }] }]); let tree = await ui.ready()
+    const ui = editor([{ preset: 'standard', replacePlan: false, tools: [{ name: 'read', action: 'hide' }] }]); let tree = await ui.ready()
     pickAction(tree, 'write', 'hide'); tree = ui.render()
     const summary = JSON.stringify(labelled(tree, 'toolPolicyDraftSummary').props.children)
     expect(summary).toContain('write'); expect(summary).not.toContain('(read)')
@@ -144,7 +144,7 @@ describe('target-scoped tool plans', () => {
   })
 
   it('preserves legacy fields and unknown choices when editing and restoring an ordinary tool', async () => {
-    const original: ToolPolicyRule = { preset: 'standard', allow: ['pwsh'], deny: ['read'], replaceShell: true, replacePlan: true, tools: [{ name: 'future', action: 'hide' }] }
+    const original: ToolPolicyRule = { preset: 'standard', allow: ['pwsh'], deny: ['read'], replacePlan: true, tools: [{ name: 'future', action: 'hide' }] }
     const ui = editor([original]); let tree = await ui.ready(); expect(chosenAction(tree, 'read')).toBe('hide')
     pickAction(tree, 'read', 'keep'); tree = ui.render(); submit(tree); await settle()
     expect(saved(ui)[0]).toEqual({ ...original, tools: [...original.tools!, { name: 'read', action: 'keep' }] })
@@ -156,16 +156,16 @@ describe('target-scoped tool plans', () => {
   it('suppresses noisy conditional pills on codexTool entries while keeping non-codex conditional labels', async () => {
     const tools: PresetToolEntry[] = [
       { name: 'apply_patch', description: 'Patch', conditional: false, replacements: [], codexTool: { capability: 'patchToolEnabled', presetEnabled: true } },
-      { name: 'exec_command', description: 'Exec', conditional: true, replacements: [], codexTool: { capability: 'terminalToolsEnabled', presetEnabled: false } },
-      { name: 'write_stdin', description: 'Stdin', conditional: false, replacements: [], codexTool: { capability: 'terminalToolsEnabled', presetEnabled: true, presetOverridesLegacy: true } },
+      { name: 'update_plan', description: 'Plan', conditional: true, replacements: [], codexTool: { capability: 'planToolEnabled', presetEnabled: false } },
+      { name: 'plan_override', description: 'Plan override', conditional: false, replacements: [], codexTool: { capability: 'planToolEnabled', presetEnabled: true, presetOverridesLegacy: true } },
       { name: 'bash', description: 'Conditional shell', conditional: true, replacements: [] },
     ]
-    const manager = managerFor(vi.fn(async id => ({ ok: true, value: { ...inventory(id, tools), legacyCapabilities: { patchToolEnabled: false, terminalToolsEnabled: false } } })))
+    const manager = managerFor(vi.fn(async id => ({ ok: true, value: { ...inventory(id, tools), legacyCapabilities: { patchToolEnabled: false, planToolEnabled: false } } })))
     const ui = editor([], manager); let tree = await ui.ready()
-    expect(chosenAction(tree, 'apply_patch')).toBe('hide'); expect(chosenAction(tree, 'write_stdin')).toBe('keep')
-    const execRow = element(tree, node => node.props?.['data-tool-name'] === 'exec_command')
-    expect(elements(execRow, node => node.type === 'span' && node.props.children === 'toolPolicyPresetDisabled')).toHaveLength(1)
-    expect(elements(execRow, node => node.type === 'span' && node.props.children === 'toolPolicyConditional')).toHaveLength(0)
+    expect(chosenAction(tree, 'apply_patch')).toBe('hide'); expect(chosenAction(tree, 'plan_override')).toBe('keep')
+    const planRow = element(tree, node => node.props?.['data-tool-name'] === 'update_plan')
+    expect(elements(planRow, node => node.type === 'span' && node.props.children === 'toolPolicyPresetDisabled')).toHaveLength(1)
+    expect(elements(planRow, node => node.type === 'span' && node.props.children === 'toolPolicyConditional')).toHaveLength(0)
     const bashRow = element(tree, node => node.props?.['data-tool-name'] === 'bash')
     expect(elements(bashRow, node => node.type === 'span' && node.props.children === 'toolPolicyConditional')).toHaveLength(1)
     pickAction(tree, 'apply_patch', 'keep'); tree = ui.render(); submit(tree); await settle()
@@ -175,7 +175,7 @@ describe('target-scoped tool plans', () => {
   it('filters inline in unified tools view without inventing invalid replacements', async () => {
     const ui = editor(); let tree = await ui.ready()
     expect(actionButton(tree, 'write', 'codex-plan')).toBeUndefined()
-    expect(actionButton(tree, 'bash', 'codex-exec')?.props.disabled).toBe(true)
+    expect(actionButton(tree, 'edit', 'codex-patch')?.props.disabled).toBe(true)
     expect(button(tree, 'toolPolicySave').props.disabled).toBe(true)
     labelled(tree, 'toolPolicySearch').props.onChange({ target: { value: 'PowerShell' } }); tree = ui.render()
     expect(elements(tree, node => node.props?.['data-tool-name'] !== undefined).map(node => node.props['data-tool-name'])).toEqual(['pwsh'])
@@ -185,7 +185,7 @@ describe('target-scoped tool plans', () => {
 
   it('keeps stale choices and unrelated legacy targets intact across current-target changes', async () => {
     const original: ToolPolicyRule = { preset: 'standard', allow: [], deny: ['future_block'], tools: [{ name: 'old_tool', action: 'codex-plan' }] }
-    const other: ToolPolicyRule = { preset: 'unknown-preset', replaceShell: false, replacePlan: true, tools: [{ name: 'another_future_tool', action: 'keep' }] }
+    const other: ToolPolicyRule = { preset: 'unknown-preset', replacePlan: true, tools: [{ name: 'another_future_tool', action: 'keep' }] }
     const ui = editor([original, other]); let tree = await ui.ready()
     pickAction(tree, 'read', 'keep'); tree = ui.render(); submit(tree); await settle()
     expect(saved(ui)).toEqual([{ ...original, tools: [...original.tools!, { name: 'read', action: 'keep' }] }, other])
@@ -237,7 +237,7 @@ describe('target-scoped tool plans', () => {
 
   it('still selects saved IDs and preserves their legacy/unknown data when the catalog fails', async () => {
     const catalog = vi.fn(async () => { throw new Error('offline') }); const tools = vi.fn(async id => ({ ok: true, value: inventory(id) }))
-    const original: ToolPolicyRule = { preset: 'saved-custom-id', deny: ['future_tool'], replaceShell: false, tools: [{ name: 'unknown', action: 'hide' }] }
+    const original: ToolPolicyRule = { preset: 'saved-custom-id', deny: ['future_tool'], replacePlan: false, tools: [{ name: 'unknown', action: 'hide' }] }
     const ui = editor([original], managerFor(tools, catalog)); let tree = await ui.ready()
     expect(labelled(tree, 'toolPolicyPresetChoice').props.value).toBe('saved-custom-id')
     expect(tools).toHaveBeenCalledWith('saved-custom-id'); pickAction(tree, 'read', 'hide'); tree = ui.render(); submit(tree); await settle()
@@ -247,7 +247,7 @@ describe('target-scoped tool plans', () => {
   it('uses matching locales, exact baseline overrides, and localized annotations for official and MCP tools', async () => {
     expect(Object.keys(toolPolicyEn).sort()).toEqual(Object.keys(toolPolicyZh).sort())
     const context = { legacyCapabilities: { patchToolEnabled: false }, codexTool: { capability: 'patchToolEnabled' as const, presetEnabled: true } }
-    const next = withToolAction({ preset: 'standard', replaceShell: false, replacePlan: false }, 'apply_patch', 'keep', context)
+    const next = withToolAction({ preset: 'standard', replacePlan: false }, 'apply_patch', 'keep', context)
     expect(next.tools).toEqual([{ name: 'apply_patch', action: 'keep' }]); expect(effectiveToolAction(next, 'apply_patch', context)).toBe('keep')
 
     const tools: PresetToolEntry[] = [
@@ -285,7 +285,6 @@ describe('target-scoped tool plans', () => {
     tree = ui.render(); submit(tree); await settle()
     expect(saved(ui)).toEqual([{
       preset: 'standard',
-      replaceShell: false,
       replacePlan: false,
       tools: [{ name: 'read', action: 'defer' }, { name: 'workflow', action: 'keep' }],
     }])
@@ -339,7 +338,7 @@ describe('prompt overrides, runtime settings, and read-only preset definition vi
     pickAction(tree, 'read', 'hide')
     tree = ui.render(); submit(tree); await settle()
     expect(saved(ui)).toEqual([{
-      preset: 'standard', replaceShell: false, replacePlan: false,
+      preset: 'standard', replacePlan: false,
       tools: [{ name: 'read', action: 'hide' }],
       promptOverrides: [{ name: prefix, text: '' }],
     }])
@@ -347,7 +346,7 @@ describe('prompt overrides, runtime settings, and read-only preset definition vi
     tree = ui.mode('prompts'); await settle(); tree = ui.render()
     labelled(tree, `presetPromptRestore ${prefix}`).props.onClick()
     tree = ui.render(); submit(tree); await settle()
-    expect(saved(ui, 1)[0]).toEqual({ preset: 'standard', replaceShell: false, replacePlan: false, tools: [{ name: 'read', action: 'hide' }] })
+    expect(saved(ui, 1)[0]).toEqual({ preset: 'standard', replacePlan: false, tools: [{ name: 'read', action: 'hide' }] })
 
     ui.snapshot({ writable: false })
     tree = ui.render()
@@ -380,7 +379,7 @@ describe('prompt overrides, runtime settings, and read-only preset definition vi
     ctxMuteBtn.props.onClick()
     tree = ui.render(); submit(tree); await settle()
     expect(saved(ui)).toEqual([{
-      preset: 'standard', replaceShell: false, replacePlan: false,
+      preset: 'standard', replacePlan: false,
       disabledPromptSections: ['harness:identity', 'working-directory:current'],
     }])
   })

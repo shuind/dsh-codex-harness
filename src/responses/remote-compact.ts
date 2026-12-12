@@ -20,7 +20,6 @@ import {
 } from './fetch-transport.ts'
 import {
   applyRequestWireOptions,
-  replaceRemoteCompactions,
   rewriteCodexResponsesBody,
   serviceTierOf,
 } from './wire-rewrite.ts'
@@ -239,8 +238,7 @@ function compactBody(
     ...wireOptions,
     ...serviceTier === undefined ? {} : { serviceTier },
   })
-  const expanded = replaceRemoteCompactions(withOptions, wireOptions.trustedCheckpoints)
-  const rewritten = rewriteCodexResponsesBody(expanded, wireOptions)
+  const rewritten = rewriteCodexResponsesBody(withOptions, wireOptions)
   const preCompactInput = Array.isArray(rewritten.input)
     ? rewritten.input.filter((item): item is JsonObject => typeof item === 'object' && item !== null)
     : []

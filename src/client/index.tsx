@@ -82,7 +82,6 @@ export interface CodexSettings {
   webSurfacePrompt?: string
   systemPrompt?: string
   promptEnabled: boolean
-  terminalToolsEnabled: boolean
   patchToolEnabled: boolean
   planToolEnabled: boolean
   hostedWebSearchEnabled: boolean

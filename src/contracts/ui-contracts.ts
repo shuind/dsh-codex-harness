@@ -23,19 +23,38 @@ export interface CodexSubagentModelCatalog {
   readonly models: readonly CodexSubagentModelOption[]
 }
 
-const API_PRO_MODE_MODEL = /^gpt-(?:5\.6|[6-9]|\d{2,})(?:[._-]|$)/i
-const LEGACY_PRO_MODEL_SLUG = /(?:^|[-_.])pro(?:$|[-_.])/i
+/**
+ * Base OpenAI Responses API models verified to accept `reasoning.mode = "pro"`.
+ * Excludes non-Pro models such as `gpt-6.3-astra` (uses Persistent reasoning),
+ * `gpt-5.6-cyber`, older GPT-5.4/5.5 models, and standalone `*-pro` slugs.
+ */
+export const API_PRO_MODE_MODELS: ReadonlySet<string> = new Set([
+  'gpt-5.6-sol',
+  'gpt-5.6-terra',
+  'gpt-5.6-luna',
+  'gpt-6-astra',
+  'gpt-6-sol',
+  'gpt-6-luna',
+  'gpt-6.1-sol',
+  'gpt-6.1-terra',
+  'gpt-6.2-astra',
+  'gpt-6.2-sol',
+])
+
+const DATED_MODEL_SNAPSHOT_SUFFIX = /-\d{4}-\d{2}-\d{2}$/
 
 /**
  * Models on the OpenAI Responses API that accept `reasoning.mode = "pro"`.
- * Excludes standalone legacy `*-pro` slugs (e.g. `gpt-5.4-pro`, `gpt-5.5-pro`).
+ * Matches only the verified GPT-5.6–6.2 base slugs (and their `-YYYY-MM-DD` snapshots),
+ * excluding `gpt-6.3-astra`, `gpt-5.6-cyber`, and standalone `*-pro` slugs.
  */
 export function supportsApiProMode(model: unknown): model is string {
   if (typeof model !== 'string') return false
   const trimmed = model.trim()
   if (trimmed.length === 0) return false
-  const base = trimmed.includes('/') ? trimmed.slice(trimmed.lastIndexOf('/') + 1) : trimmed
-  return API_PRO_MODE_MODEL.test(base) && !LEGACY_PRO_MODEL_SLUG.test(base)
+  const base = (trimmed.includes('/') ? trimmed.slice(trimmed.lastIndexOf('/') + 1) : trimmed).toLowerCase()
+  const canonical = base.replace(DATED_MODEL_SNAPSHOT_SUFFIX, '')
+  return API_PRO_MODE_MODELS.has(canonical)
 }
 
 export interface LlmProviderRouteProfile {
@@ -68,7 +87,7 @@ export function isOfficialOpenAiBaseUrl(url: unknown): boolean {
 
 /**
  * True only when `(provider, model)` routes to the official OpenAI Responses API
- * (`https://api.openai.com`) on a Pro-capable GPT-5.6 / 6+ model.
+ * (`https://api.openai.com`) on a verified Pro-capable GPT-5.6–6.2 model.
  */
 export function isOfficialOpenAiApiRoute(
   provider: string | undefined,

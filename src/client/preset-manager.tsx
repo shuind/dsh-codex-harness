@@ -385,7 +385,7 @@ export function ContextWindowControl(props: ContextControlProps) {
   </>
 }
 
-/** Show the ephemeral API Pro toggle only for official OpenAI API GPT-5.6/6+ models. */
+/** Show the ephemeral API Pro toggle only for official OpenAI API Pro-capable models (GPT-5.6–6.2). */
 export function isProModeEligible(
   snapshot: ModelDirectorySnapshot | undefined,
   hasDirectory: boolean,

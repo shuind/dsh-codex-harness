@@ -8,10 +8,10 @@ import { approveEscalation, validateEscalationArgs } from '@deepseek-ai/dsh-sand
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { Scoped } from '@deepseek-ai/dsh-scope'
-import { RUN_CODE_NAME, TOOL_ABORTED } from '@deepseek-ai/dsh-tools'
+import { projectToolSchema, RUN_CODE_NAME, TOOL_ABORTED } from '@deepseek-ai/dsh-tools'
 import type { ToolExecution, ToolExecutionInput, ToolExecutionResult, ToolRunContext, ToolsService } from '@deepseek-ai/dsh-tools'
 import { toolErrorMessage, ToolExecutionPipeline, type ScheduledToolDispatch } from '@deepseek-ai/dsh-tools/pipeline'
-import { CodeRunFailedError, deepFreeze, jsonNormalizeArgs } from './program-calls.ts'
+import { boundProgramText, CodeRunFailedError, deepFreeze, jsonNormalizeArgs } from './program-calls.ts'
 
 export interface PtcDispatchStartEventData {
   rootCallId: ToolCallId
@@ -82,8 +82,8 @@ export interface RunCodeArgs {
 }
 
 class ToolCallLimitExceededError extends Error {
-  constructor(limit: number, windowMs: number) {
-    super(`run_code exceeded its tool-call budget (${limit} calls in ${windowMs}ms)`)
+  constructor(name: string, limit: number, windowMs: number) {
+    super(`${name} exceeded its tool-call budget (${limit} calls in ${windowMs}ms)`)
     this.name = 'ToolCallLimitExceededError'
   }
 }
@@ -134,49 +134,35 @@ export function resolveSandboxPolicy(ctx: Context, exec: ToolRunContext): Sandbo
   return policy.resolve(exec.agent === undefined ? {} : { session: exec.agent.session })
 }
 
-export interface HybridRunHost {
+export interface HybridDispatchHost {
   readonly ctx: Context
   readonly pipeline: ToolExecutionPipeline
   readonly allowNestedDirectTools: boolean
   readonly maxParallelSubCalls: number
   readonly maxSubCallsPerMinute: number
-  readonly stateOwners: WeakMap<object, WeakSet<PtcRuntime>>
   readonly isDirect: (name: string) => boolean
+}
+
+export interface HybridRunHost extends HybridDispatchHost {
+  readonly outputLimit: number
+  readonly stateOwners: WeakMap<object, WeakSet<PtcRuntime>>
   readonly unwrapRuntime: (runtime: PtcRuntime) => PtcRuntime
 }
 
-export async function executeHybridRunCode(
-  host: HybridRunHost,
-  rawArgs: RunCodeArgs,
+/** Shared nested execution: same step admission, policy pipeline, queue and logs for inspect and run_code. */
+export function createHybridDispatch(
+  host: HybridDispatchHost,
   exec: ToolRunContext,
   callSignal: AbortSignal,
-): Promise<RunCodeOutput> {
+  names?: readonly string[],
+) {
+  callSignal.throwIfAborted()
   const { ctx, pipeline } = host
   const tools = ctx.tools
-  const runtime = requirePtcRuntime(ctx)
-  validateEscalationArgs(rawArgs.sandbox_permissions, rawArgs.justification)
-  if (rawArgs.timeoutMs !== undefined && runtime.timeout === undefined) {
-    throw new Error('timeoutMs is not available for this PTC runtime')
-  }
-  if (rawArgs.timeoutMs !== undefined && (!Number.isFinite(rawArgs.timeoutMs) || rawArgs.timeoutMs <= 0)) {
-    throw new Error('invalid timeoutMs: expected a positive finite number')
-  }
-  const standingPolicy = runtime.sandboxMode === undefined ? undefined : resolveSandboxPolicy(ctx, exec)
-  let policy = standingPolicy
-  if (rawArgs.sandbox_permissions !== undefined && rawArgs.justification !== undefined) {
-    if (standingPolicy === undefined) throw new Error('sandbox_permissions is not available for this PTC runtime')
-    const approver = exec.agent?.ctx.get('approval') ?? ctx.get('approval')
-    const approvedMode = await approveEscalation({
-      requestedMode: rawArgs.sandbox_permissions,
-      justification: rawArgs.justification,
-      effectiveMode: standingPolicy.mode,
-      subject: 'program',
-    }, { approver, agent: exec.agent, callId: exec.callId, toolName: RUN_CODE_NAME, signal: callSignal })
-    policy = { ...standingPolicy, mode: approvedMode }
-  }
-  const cwd = await resolveWorkingDirectory(ctx, { ...exec, signal: callSignal })
-  callSignal.throwIfAborted()
-
+  const schemas = names === undefined ? tools.schemas(exec.agent, exec.toolSet) : names.flatMap(name => {
+    const tool = tools.executable(name, exec.agent, exec.toolSet)
+    return tool === undefined ? [] : [projectToolSchema(tool, true)]
+  })
   const runController = new AbortController()
   const onOuterAbort = (): void => { runController.abort(callSignal.reason) }
   callSignal.addEventListener('abort', onOuterAbort, { once: true })
@@ -274,7 +260,6 @@ export async function executeHybridRunCode(
 
   const drainDispatches = async (): Promise<void> => {
     closed = true
-    while (pendingQueue.length > 0) pendingQueue.shift()!.abandon()
     wakeup()
     await drive()
     await Promise.allSettled(inFlight)
@@ -289,11 +274,11 @@ export async function executeHybridRunCode(
 
   const binding = (schema: Readonly<ToolSchema>): PtcBindingFunction => async (rawBindingArgs: unknown): Promise<PtcJsonValue> => {
     if (runOver()) {
-      throw new Error(`run_code run is over (${String(runController.signal.reason)}); cannot start ${schema.name}`)
+      throw new Error(`${exec.name} is over (${String(runController.signal.reason)}); cannot start ${schema.name}`)
     }
     dispatches++
     if (dispatches > maxSubCalls) {
-      const limitError = new ToolCallLimitExceededError(maxSubCalls, subCallWindowMs)
+      const limitError = new ToolCallLimitExceededError(exec.name, maxSubCalls, subCallWindowMs)
       runController.abort(limitError)
       throw limitError
     }
@@ -341,7 +326,7 @@ export async function executeHybridRunCode(
         settled: false,
         classify: () => pipeline.executionMode(input).kind,
         abandon: () => {
-          reject(new Error(`run_code run is over (${String(runController.signal.reason)}); ${schema.name} tool call abandoned`))
+          reject(new Error(`${exec.name} is over (${String(runController.signal.reason)}); ${schema.name} tool call abandoned`))
         },
         async start(): Promise<void> {
           exec.agent?.session.append('tool/ptc-dispatch-start', {
@@ -374,73 +359,121 @@ export async function executeHybridRunCode(
       void drive()
     })
     if (runOver()) {
-      throw new Error(`run_code run is over (${String(runController.signal.reason)}); ${schema.name} result discarded`)
+      throw new Error(`${exec.name} is over (${String(runController.signal.reason)}); ${schema.name} result discarded`)
     }
     if (outcome.isError) throw new Error(outcome.message)
     return outcome.value
   }
 
+  // A native composite awaits its children. Reject queued work on cancellation
+  // immediately rather than waiting for the outer execution to finish first.
+  runController.signal.addEventListener('abort', () => {
+    while (pendingQueue.length > 0) pendingQueue.shift()!.abandon()
+    wakeup()
+  }, { once: true })
+
   const functions: Record<string, PtcBindingFunction> = Object.create(null) as Record<string, PtcBindingFunction>
-  for (const schema of tools.schemas(exec.agent, exec.toolSet)) {
+  for (const schema of schemas) {
     if (!host.allowNestedDirectTools && host.isDirect(schema.name)) continue
     Object.defineProperty(functions, schema.name, { enumerable: true, value: binding(deepFreeze(schema)) })
   }
 
-  try {
-    let result: PtcRunResult
-    try {
-      if (exec.agent !== undefined && typeof runtime.release === 'function') {
-        const agent = exec.agent
-        let runtimes = host.stateOwners.get(agent)
-        if (runtimes === undefined) {
-          runtimes = new WeakSet()
-          host.stateOwners.set(agent, runtimes)
-        }
-        const provider = host.unwrapRuntime(runtime)
-        if (!runtimes.has(provider)) {
-          agent.ctx.effect(() => () => runtime.release(agent), 'Codex hybrid PTC retained environment')
-          runtimes.add(provider)
-        }
-      }
-      const spec = runtime.resolve({
-        program: rawArgs.code,
-        ...(exec.agent === undefined || policy?.mode !== standingPolicy?.mode ? {} : { stateOwner: exec.agent }),
-        bindings: [{ global: 'tools', functions, errorClass: { name: 'ToolCallError', memberNameProperty: 'toolName' } }],
-        signal: runController.signal,
-        ...(cwd === undefined ? {} : { cwd }),
-        ...(policy === undefined ? {} : { sandboxPolicy: policy }),
-        ...(rawArgs.timeoutMs === undefined ? {} : { timeoutMs: rawArgs.timeoutMs }),
-      })
-      subCallWindowMs = spec.timeoutMs ?? 60_000
-      maxSubCalls = spec.timeoutMs === null ? Infinity : Math.max(1, Math.floor(spec.timeoutMs / 60_000 * host.maxSubCallsPerMinute))
-      result = await runtime.run(spec)
-    } finally {
-      runController.abort('run_code settled')
+  return {
+    functions,
+    signal: runController.signal,
+    setBudget(timeoutMs: number | null) {
+      subCallWindowMs = timeoutMs ?? 60_000
+      maxSubCalls = timeoutMs === null ? Infinity : Math.max(1, Math.floor(timeoutMs / 60_000 * host.maxSubCallsPerMinute))
+    },
+    async close() {
+      callSignal.removeEventListener('abort', onOuterAbort)
+      runController.abort(`${exec.name} settled`)
       await drainDispatches()
-    }
+    },
+  }
+}
 
-    if (result.error) {
-      const limitError = runController.signal.reason instanceof ToolCallLimitExceededError ? runController.signal.reason : undefined
-      if (result.error.kind === 'abort' && exec.signal.aborted && limitError === undefined) {
-        const message = runtime.retainsState ? `tool call aborted: ${result.error.message}` : 'tool call aborted'
-        const error = new HarnessError(message, TOOL_ABORTED)
-        error.name = 'AbortError'
-        throw error
+export async function executeHybridRunCode(
+  host: HybridRunHost,
+  rawArgs: RunCodeArgs,
+  exec: ToolRunContext,
+  callSignal: AbortSignal,
+): Promise<RunCodeOutput> {
+  const { ctx } = host
+  const runtime = requirePtcRuntime(ctx)
+  validateEscalationArgs(rawArgs.sandbox_permissions, rawArgs.justification)
+  if (rawArgs.timeoutMs !== undefined && runtime.timeout === undefined) {
+    throw new Error('timeoutMs is not available for this PTC runtime')
+  }
+  if (rawArgs.timeoutMs !== undefined && (!Number.isFinite(rawArgs.timeoutMs) || rawArgs.timeoutMs <= 0)) {
+    throw new Error('invalid timeoutMs: expected a positive finite number')
+  }
+  const standingPolicy = runtime.sandboxMode === undefined ? undefined : resolveSandboxPolicy(ctx, exec)
+  let policy = standingPolicy
+  if (rawArgs.sandbox_permissions !== undefined && rawArgs.justification !== undefined) {
+    if (standingPolicy === undefined) throw new Error('sandbox_permissions is not available for this PTC runtime')
+    const approver = exec.agent?.ctx.get('approval') ?? ctx.get('approval')
+    const approvedMode = await approveEscalation({
+      requestedMode: rawArgs.sandbox_permissions,
+      justification: rawArgs.justification,
+      effectiveMode: standingPolicy.mode,
+      subject: 'program',
+    }, { approver, agent: exec.agent, callId: exec.callId, toolName: RUN_CODE_NAME, signal: callSignal })
+    policy = { ...standingPolicy, mode: approvedMode }
+  }
+  const cwd = await resolveWorkingDirectory(ctx, { ...exec, signal: callSignal })
+  const dispatch = createHybridDispatch(host, exec, callSignal)
+  let result: PtcRunResult
+  try {
+    if (exec.agent !== undefined && typeof runtime.release === 'function') {
+      const agent = exec.agent
+      let runtimes = host.stateOwners.get(agent)
+      if (runtimes === undefined) {
+        runtimes = new WeakSet()
+        host.stateOwners.set(agent, runtimes)
       }
-      const logsText = result.logs.length > 0 ? `\nCaptured output:\n${result.logs.join('\n')}` : ''
-      const sandboxText = result.sandbox === undefined ? ''
-        : `\nFile sandbox: ${result.sandbox.mode}${result.sandbox.enforcement === undefined ? '' : `; enforcement: ${result.sandbox.enforcement}`}${result.sandbox.denied ? '; operation denied' : ''}.`
-      const failureText = limitError === undefined || limitError.message === result.error.message
-        ? result.error.message
-        : `${limitError.message}\n${result.error.message}`
-      throw new CodeRunFailedError(`code run failed (${result.error.kind}): ${failureText}${logsText}${sandboxText}${result.sandbox?.denied ? escalationGuidance(runtime.sandboxMode) : ''}`)
+      const provider = host.unwrapRuntime(runtime)
+      if (!runtimes.has(provider)) {
+        agent.ctx.effect(() => () => runtime.release(agent), 'Codex hybrid PTC retained environment')
+        runtimes.add(provider)
+      }
     }
-    return {
-      logs: result.logs,
-      ...(result.sandbox === undefined ? {} : { sandbox: result.sandbox }),
-      ...(result.value === undefined ? {} : { result: result.value }),
-    }
+    const spec = runtime.resolve({
+      program: rawArgs.code,
+      ...(exec.agent === undefined || policy?.mode !== standingPolicy?.mode ? {} : { stateOwner: exec.agent }),
+      bindings: [{ global: 'tools', functions: dispatch.functions, errorClass: { name: 'ToolCallError', memberNameProperty: 'toolName' } }],
+      signal: dispatch.signal,
+      ...(cwd === undefined ? {} : { cwd }),
+      ...(policy === undefined ? {} : { sandboxPolicy: policy }),
+      ...(rawArgs.timeoutMs === undefined ? {} : { timeoutMs: rawArgs.timeoutMs }),
+    })
+    dispatch.setBudget(spec.timeoutMs)
+    result = await runtime.run(spec)
   } finally {
-    callSignal.removeEventListener('abort', onOuterAbort)
+    await dispatch.close()
+  }
+
+  if (result.error) {
+    const limitError = dispatch.signal.reason instanceof ToolCallLimitExceededError ? dispatch.signal.reason : undefined
+    if (result.error.kind === 'abort' && exec.signal.aborted && limitError === undefined) {
+      const message = runtime.retainsState ? `tool call aborted: ${result.error.message}` : 'tool call aborted'
+      const error = new HarnessError(message, TOOL_ABORTED)
+      error.name = 'AbortError'
+      throw error
+    }
+    const logsText = result.logs.length > 0 ? `\nCaptured output:\n${result.logs.join('\n')}` : ''
+    const sandboxText = result.sandbox === undefined ? ''
+      : `\nFile sandbox: ${result.sandbox.mode}${result.sandbox.enforcement === undefined ? '' : `; enforcement: ${result.sandbox.enforcement}`}${result.sandbox.denied ? '; operation denied' : ''}.`
+    const failureText = limitError === undefined || limitError.message === result.error.message
+      ? result.error.message
+      : `${limitError.message}\n${result.error.message}`
+    const notice = sandboxText + (result.sandbox?.denied ? escalationGuidance(runtime.sandboxMode) : '')
+    const message = `code run failed (${result.error.kind}): ${failureText}${logsText}`
+    throw new CodeRunFailedError(boundProgramText(message, host.outputLimit ? Math.max(1, host.outputLimit - notice.length) : 0) + notice)
+  }
+  return {
+    logs: result.logs,
+    ...(result.sandbox === undefined ? {} : { sandbox: result.sandbox }),
+    ...(result.value === undefined ? {} : { result: result.value }),
   }
 }

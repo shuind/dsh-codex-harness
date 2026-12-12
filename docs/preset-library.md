@@ -6,6 +6,36 @@
 
 打开 **设置 → 内置插件 → Codex Harness**。页面分为“预设方案”、“全局设置”与右上角“说明”：前者管理当前选中预设的工具控制（启用 / 替换 / 延迟 / 隐藏）、提示词覆盖与只读原始 YAML；“全局设置”管理本环境共享的订阅能力全局注册、模型请求与界面显示开关（点完即生效）。插件详情仅提供摘要和设置路径，不再复制另一套完整表单。
 
+## Codex 混合模式
+
+直接调用 `inspect` 可以同时查看指定区间和搜索结果，也可以只传 `files` 或 `search`：
+
+```json
+{
+  "files": [{"path": "src/entries/index.ts", "lines": "1-20,50,80-95"}],
+  "search": {"pattern": "createHybridDispatch", "path": "src", "include": "*.ts", "context": 3},
+  "maxChars": 16000
+}
+```
+
+- 行号从 1 开始，区间含首尾，不填时读取前 200 行。一次最多 16 个指定区间，每个最多 2,000 行。同一文件的相邻、重叠区间会合并。`>42|` 表示第 42 行匹配搜索。
+- 搜索使用 ripgrep 正则。`context` 为 0–40，默认 3；`limit` 为 1–16，默认 8。`maxChars` 为 512–40,000，默认 16,000。先给匹配行留位置，再按文件分批读取，空间不足时减少上下文、停止调度后续区间。
+- 搜索结果按路径和行号排序。保持查询不变，把 `next offset=3 column=420` 中的值传回 `search.offset` 和 `search.column`。文件读取出现 `continue a.ts:42 column=420` 时，下一次用 `{"files":[{"path":"a.ts","lines":"42-95","column":420}]}`。没给 `column` 就省略。续读位置按 UTF-16 计，不拆开表情等代理对。每次调用重新读取，不缓存快照；文件被修改后请重新查询。底层工具自己的行长与字节上限仍然有效。
+- `inspect` 复用当前步骤允许的 `read` / `grep`，不额外授予访问权限。未启用 `read` 时只能检索匹配行，未启用 `grep` 时只能读取指定区间。部分失败保留其余结果。
+
+已有文件的局部修改直接调用 `apply_patch`。复杂筛选和新建文件使用 `run_code`；以下为 TypeScript 函数体示例，覆盖已有文件前先读取，返回摘要即可：
+
+```ts
+const { path, operation } = await tools.write({ file_path: 'example.ts', content: 'export const answer = 42\n' })
+return { path, operation }
+```
+
+混合模式将 `run_code` 展示给模型的日志和返回值合计限制在 16,000 字符（预设配置 `maxRunCodeOutputChars`；独立使用执行器默认 `0`，不限制）。超长文本保留首尾并标记截断，优先保留返回值和沙箱提示；不修改成功调用的原始结果。建议先在代码中做筛选、分页，尤其不要为取回截断的输出重复执行写操作。
+
+后台任务结束由 DSH 自动唤醒会话。记录任务 ID，等待期间继续独立工作，不循环查询。收尾前在 `run_code` 中调用 `await tools.job_output({job_id})`；只有后续工作依赖该结果时才用 `wait: true`，等待超时不会终止任务。流式输出按增量读取，需要时在返回前提取关键内容。
+
+`write` 沿用 DSH 原生文件工具的权限、写入检查和审批，默认不注册 `edit`。`inspect` 与精简 TypeScript SDK 声明由本预设的 `enableInspect`、`compactSdk` 开启；独立使用混合执行器时两项默认关闭。Freehand 不受影响。
+
 ## 原始定义只读，提示词覆盖可编辑
 
 当前 `agentPresets` 服务提供声明列表和 YAML 查看，不提供目录路径、复制或删除接口。因此，本插件不把原生预设伪装成可写源文件，也不为只读声明提供假保存或复制操作。

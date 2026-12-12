@@ -17,7 +17,7 @@ export const toolPolicyEn = {
   helpRegistrationScopeTitle: 'Global subscription search, images & subagent',
   helpRegistrationScopeDesc: 'Turn on in Global settings to share Codex Connect search, image generation, and codex_subagent across all tool-capable models; override per preset.',
   helpProComboTitle: 'API Pro + subscription subagents + subscription search',
-  helpProComboDesc: 'Use Pro plan API credits on GPT-5.6/6+ with the composer Pro toggle (only shown on API-key GPT-5.6/6+, current chat only); route subagents and web search to Codex subscription (saves API)—taste Pro freed from the web cage.',
+  helpProComboDesc: 'Use Pro plan API credits on Pro-capable GPT-5.6–6.2 models with the composer Pro toggle (only shown on official API-key supported models, current chat only); route subagents and web search to Codex subscription (saves API)—taste Pro freed from the web cage.',
   helpConnectContextTitle: 'Context window & compaction sync',
   helpConnectContextDesc: 'The composer context button syncs Codex Connect model limits; Prefer remote compaction stays in sync too.',
   helpConnectLinkLabel: 'Companion plugin',
@@ -130,7 +130,6 @@ export const toolPolicyEn = {
   toolPolicyCollabGroup: 'Agents & workflows',
   toolPolicyOtherGroup: 'Web & extensions',
   toolPolicyCustomized: 'customized',
-  toolLabelExec: 'Run terminal command in Shell / PTY', toolLabelStdin: 'Poll output or send stdin to interactive PTY',
   toolLabelPwsh: 'Run PowerShell command', toolLabelBash: 'Run Bash command',
   toolLabelRunCode: 'Run SDK code in sandbox to batch tool calls', toolLabelJobList: 'List running and finished background jobs',
   toolLabelJobOutput: 'Read incremental output or result of a background job', toolLabelJobKill: 'Stop a running background job',
@@ -138,6 +137,7 @@ export const toolPolicyEn = {
   toolLabelTermRead: 'Read output from a persistent terminal', toolLabelTermSend: 'Send input to a persistent terminal',
   toolLabelTermSignal: 'Send signal to a persistent terminal', toolLabelTermClose: 'Close a persistent terminal session',
   toolLabelWorkdir: 'Read or change working directory (cd)', toolLabelWorktree: 'Create Git branch and worktree',
+  toolLabelInspect: 'Read ranges and search with context in one batch',
   toolLabelPatch: 'Create, edit, delete, or move files via Codex patch', toolLabelRead: 'Read UTF-8 text file with line numbers',
   toolLabelWrite: 'Create or overwrite UTF-8 text file', toolLabelEdit: 'Edit file by replacing literal text',
   toolLabelStrReplace: 'View or edit files via str_replace commands', toolLabelGlob: 'Find file paths by glob pattern',
@@ -215,7 +215,7 @@ export const toolPolicyZh: Record<keyof typeof toolPolicyEn, string> = {
   helpRegistrationScopeTitle: '全局复用订阅搜索、生图与子代理',
   helpRegistrationScopeDesc: '在「全局设置」打开后，所有能调工具的模型都能直接用订阅搜索、生图和 codex_subagent；预设方案只管单个模式用不用。',
   helpProComboTitle: 'API Pro + 订阅子代理 + 订阅搜索',
-  helpProComboDesc: '用 Pro 订阅送的 API 额度接 GPT-5.6 / 6+，开输入框右侧 Pro（只有官 key 接 GPT-5.6 / 6+ 才会显示，仅当前对话有效）；子代理和联网搜索走 Codex 订阅（省 API），品尝脱离网页牢笼的 Pro。',
+  helpProComboDesc: '用 Pro 订阅送的 API 额度接支持 Pro 的 GPT-5.6–6.2 模型，开输入框右侧 Pro（仅官 key 接支持 Pro 的模型时显示，仅当前对话有效）；子代理和联网搜索走 Codex 订阅（省 API），品尝脱离网页牢笼的 Pro。',
   helpConnectContextTitle: '上下文与压缩联动',
   helpConnectContextDesc: '输入框上下文按钮直接同步 Codex Connect 模型上限；「优先使用远程压缩」也会自动同步。',
   helpConnectLinkLabel: '配套插件',
@@ -328,7 +328,6 @@ export const toolPolicyZh: Record<keyof typeof toolPolicyEn, string> = {
   toolPolicyCollabGroup: '子代理与工作流',
   toolPolicyOtherGroup: '网络与扩展',
   toolPolicyCustomized: '项修改',
-  toolLabelExec: '运行终端命令（Shell / PTY）', toolLabelStdin: '读写交互式终端（PTY）',
   toolLabelPwsh: '执行 PowerShell 命令', toolLabelBash: '执行 Bash 命令',
   toolLabelRunCode: '沙箱运行代码并批量调用工具', toolLabelJobList: '列出后台任务及状态',
   toolLabelJobOutput: '读取后台任务输出', toolLabelJobKill: '终止后台任务',
@@ -336,6 +335,7 @@ export const toolPolicyZh: Record<keyof typeof toolPolicyEn, string> = {
   toolLabelTermRead: '读取持久终端输出', toolLabelTermSend: '向持久终端发送输入',
   toolLabelTermSignal: '向持久终端发送信号', toolLabelTermClose: '关闭持久终端',
   toolLabelWorkdir: '查看或切换工作目录（cd）', toolLabelWorktree: '新建 Git 分支与工作树',
+  toolLabelInspect: '批量读取文件区间并检索上下文',
   toolLabelPatch: '应用补丁修改文件', toolLabelRead: '读取文本文件',
   toolLabelWrite: '新建或覆盖文件', toolLabelEdit: '按文本替换编辑文件',
   toolLabelStrReplace: '按文本替换查看或编辑文件', toolLabelGlob: '按通配符查找文件',
@@ -398,11 +398,11 @@ export const toolPolicyZh: Record<keyof typeof toolPolicyEn, string> = {
 }
 
 const commandNames = new Set([
-  'bash', 'pwsh', 'exec_command', 'write_stdin', 'run_code', 'job_list', 'job_output', 'job_kill',
+  'bash', 'pwsh', 'run_code', 'job_list', 'job_output', 'job_kill',
   'terminal_open', 'terminal_list', 'terminal_read', 'terminal_send', 'terminal_signal', 'terminal_close',
   'working_directory', 'create_worktree',
 ])
-const fileNames = new Set(['read', 'write', 'edit', 'str_replace_editor', 'apply_patch', 'glob', 'grep', 'read_image', 'view_image', 'lsp'])
+const fileNames = new Set(['inspect', 'read', 'write', 'edit', 'str_replace_editor', 'apply_patch', 'glob', 'grep', 'read_image', 'view_image', 'lsp'])
 const planNames = new Set(['todo_write', 'update_plan', 'exit_plan_mode', 'ask_user_question', 'present', 'propose_action', 'approve'])
 const collabNames = new Set([
   'subagent', 'subagent_fork', 'subagent_codex', 'codex_subagent', 'subagent_claude_code', 'subagent_oar', 'list_subagent_models',
@@ -414,7 +414,7 @@ const collabNames = new Set([
 export type ToolGroupId = 'command' | 'file' | 'plan' | 'collab' | 'other'
 
 export function groupOf(tool: PresetToolEntry): ToolGroupId {
-  if (commandNames.has(tool.name) || tool.replacements.some(item => item.action === 'codex-exec')) return 'command'
+  if (commandNames.has(tool.name)) return 'command'
   if (fileNames.has(tool.name) || tool.replacements.some(item => item.action === 'codex-patch')) return 'file'
   if (planNames.has(tool.name) || tool.replacements.some(item => item.action === 'codex-plan')) return 'plan'
   if (collabNames.has(tool.name)) return 'collab'
@@ -422,12 +422,12 @@ export function groupOf(tool: PresetToolEntry): ToolGroupId {
 }
 
 export const humanLabels = {
-  exec_command: 'toolLabelExec', write_stdin: 'toolLabelStdin', pwsh: 'toolLabelPwsh', bash: 'toolLabelBash',
+  pwsh: 'toolLabelPwsh', bash: 'toolLabelBash',
   run_code: 'toolLabelRunCode', job_list: 'toolLabelJobList', job_output: 'toolLabelJobOutput', job_kill: 'toolLabelJobKill',
   terminal_open: 'toolLabelTermOpen', terminal_list: 'toolLabelTermList', terminal_read: 'toolLabelTermRead',
   terminal_send: 'toolLabelTermSend', terminal_signal: 'toolLabelTermSignal', terminal_close: 'toolLabelTermClose',
   working_directory: 'toolLabelWorkdir', create_worktree: 'toolLabelWorktree', apply_patch: 'toolLabelPatch',
-  read: 'toolLabelRead', write: 'toolLabelWrite', edit: 'toolLabelEdit', str_replace_editor: 'toolLabelStrReplace',
+  inspect: 'toolLabelInspect', read: 'toolLabelRead', write: 'toolLabelWrite', edit: 'toolLabelEdit', str_replace_editor: 'toolLabelStrReplace',
   glob: 'toolLabelGlob', grep: 'toolLabelGrep', read_image: 'toolLabelImage', lsp: 'toolLabelLsp',
   update_plan: 'toolLabelPlan', todo_write: 'toolLabelTodo', exit_plan_mode: 'toolLabelExitPlan',
   ask_user_question: 'toolLabelAskUser', present: 'toolLabelPresent', propose_action: 'toolLabelProposeAction', approve: 'toolLabelApprove',

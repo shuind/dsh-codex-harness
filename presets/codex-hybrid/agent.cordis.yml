@@ -1,5 +1,4 @@
-# Experimental asymmetric Codex hybrid preset: native apply_patch/exec_command/update_plan
-# paired with run_code SDK batching for read/glob/grep/web_fetch and deferred secondary tools.
+# Native shell, inspect and apply_patch; write and programmable batches via run_code.
 
 - id: persona
   name: '@deepseek-ai/dsh-persona'
@@ -35,7 +34,7 @@
   config:
     read: true
     readImage: true
-    write: false
+    write: true
     edit: false
     applyPatch: false
 
@@ -47,6 +46,9 @@
 - id: hybrid-executor
   name: '@shuind/dsh-codex-harness/hybrid-executor'
   config:
+    enableInspect: true
+    compactSdk: true
+    maxRunCodeOutputChars: 16000
     hiddenTools:
       - todo_write
     deferredTools:
@@ -57,27 +59,19 @@
       - update_goal
       - workflow
 
-- id: codex-terminal
-  name: cordis:group
-  group: true
-  isolate:
-    terminals: true
+- id: tool-bash
+  name: '@deepseek-ai/dsh-tool-bash'
+  disabled: !!js process.platform === 'win32'
   config:
-    - id: terminals
-      name: '@deepseek-ai/dsh-terminal'
+    enableRunInBackground: true
+    promoteOnTimeout: true
 
-    - id: terminal-bash
-      name: '@deepseek-ai/dsh-terminal-bash'
-      disabled: !!js process.platform === 'win32'
-      config:
-        timeoutMs: 300000
-
-    - id: terminal-pwsh
-      name: '@deepseek-ai/dsh-terminal-bash'
-      disabled: !!js process.platform !== 'win32'
-      config:
-        shellDialect: pwsh
-        timeoutMs: 300000
+- id: tool-pwsh
+  name: '@deepseek-ai/dsh-tool-pwsh'
+  disabled: !!js process.platform !== 'win32'
+  config:
+    enableRunInBackground: true
+    promoteOnTimeout: true
 
 - id: compaction
   name: cordis:group

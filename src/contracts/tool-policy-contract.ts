@@ -3,9 +3,9 @@ import type { PresetPromptOverride } from './ui-contracts.ts'
 export { PRESET_PROMPT_NAMES } from './ui-contracts.ts'
 export type { PresetPromptName, PresetPromptOverride, PresetPromptEntry, PresetPromptCatalog } from './ui-contracts.ts'
 
-export type ToolAction = 'keep' | 'hide' | 'defer' | 'codex-exec' | 'codex-plan' | 'codex-patch'
-export type ReplacementAction = Extract<ToolAction, 'codex-exec' | 'codex-plan' | 'codex-patch'>
-export type CodexCapability = 'terminalToolsEnabled' | 'planToolEnabled' | 'patchToolEnabled'
+export type ToolAction = 'keep' | 'hide' | 'defer' | 'codex-plan' | 'codex-patch'
+export type ReplacementAction = Extract<ToolAction, 'codex-plan' | 'codex-patch'>
+export type CodexCapability = 'planToolEnabled' | 'patchToolEnabled'
 export type LegacyCapabilities = Partial<Record<CodexCapability, boolean>>
 
 /** Ownership metadata, not a promise that `keep` admits a locally disabled tool. */
@@ -32,8 +32,7 @@ export interface ToolPolicyRule {
   readonly preset: string
   readonly allow?: readonly string[]
   readonly deny?: readonly string[]
-  /** Legacy category defaults; new UI rules explicitly set replaceShell/replacePlan to false. */
-  readonly replaceShell?: boolean
+  /** Legacy category defaults; new UI rules explicitly set replacePlan to false. */
   readonly replacePlan?: boolean
   readonly replacePatch?: boolean
   /** Explicit per-source choices override the legacy masks and category defaults. */
@@ -74,15 +73,13 @@ export function legacyToolAction(rule: ToolPolicyRule | undefined, name: string,
   let action: ToolAction = 'keep'
   if (rule !== undefined) {
     if ((rule.allow !== undefined && !rule.allow.includes(name)) || rule.deny?.includes(name)) return 'hide'
-    if ((name === 'bash' || name === 'pwsh') && rule.replaceShell !== false) action = 'codex-exec'
     if (name === 'todo_write' && rule.replacePlan !== false) action = 'codex-plan'
     if ((name === 'edit' || name === 'write') && rule.replacePatch === true) action = 'codex-patch'
   }
   if (action === 'keep' && context.defaultHidden === true) return 'hide'
   if (action === 'keep' && context.defaultDeferred === true) action = 'defer'
   const capability = context.codexTool?.capability
-    ?? (action === 'codex-exec' ? 'terminalToolsEnabled'
-      : action === 'codex-plan' ? 'planToolEnabled'
+    ?? (action === 'codex-plan' ? 'planToolEnabled'
       : action === 'codex-patch' ? 'patchToolEnabled'
       : undefined)
   // Only owned definitions and chosen Codex adapters consume the legacy baseline.

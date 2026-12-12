@@ -1,3 +1,4 @@
+import { zstdCompressSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
@@ -373,6 +374,38 @@ describe('Codex Connect delegation and V2 remote compaction parity', () => {
     } finally {
       globalThis.fetch = originalFetch
       plugin.dispose()
+    }
+  })
+
+  it('forwards Connect shell-only zstd bodies untouched but still restores trusted checkpoints', async () => {
+    const originalFetch = globalThis.fetch
+    const sent: RequestInit[] = []
+    const inputs: unknown[] = []
+    globalThis.fetch = async (input, init) => {
+      if (init !== undefined) sent.push(init)
+      else inputs.push(await new Request(input).json())
+      return Response.json({ ok: true })
+    }
+    const plugin = mountPlugin([])
+    try {
+      const listener = plugin.listeners.get('llm/stream')![0]!
+      const url = 'https://chatgpt.com/backend-api/codex/responses'
+      const options = { provider: 'openai-codex', model: 'gpt-6.2-sol', tools: [{ name: 'pwsh' }] }
+      const body = new Uint8Array(zstdCompressSync(JSON.stringify({ model: options.model, tools: options.tools })))
+      await collect(listener({ ...options, messages: [] }, async function* () {
+        await fetch(url, { method: 'POST', headers: { 'content-encoding': 'zstd' }, body })
+      }) as AsyncIterable<unknown>)
+      expect(sent[0]?.body).toBe(body)
+
+      const marker = '<codex-remote-compaction>opaque</codex-remote-compaction>'
+      const messages = [{ role: 'user', content: [{ type: 'text', text: marker }] }]
+      await collect(listener({ ...options, messages }, async function* () {
+        await fetch(url, { method: 'POST', body: JSON.stringify({ model: options.model, input: messages }) })
+      }) as AsyncIterable<unknown>)
+      expect(inputs).toEqual([{ model: options.model, input: [{ type: 'compaction', encrypted_content: 'opaque' }] }])
+    } finally {
+      plugin.dispose()
+      globalThis.fetch = originalFetch
     }
   })
 

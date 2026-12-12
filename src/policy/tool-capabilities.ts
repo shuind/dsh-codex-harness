@@ -11,7 +11,7 @@ import type { CodexCapability, CodexToolMetadata, LegacyCapabilities } from '../
 // Core and policy are bundled separately. A global symbol survives that boundary;
 // matching an unmarked third-party tool by name would not establish ownership.
 const OWNED_TOOL = Symbol.for('@shuind/dsh-codex-harness:tool-capability:v1')
-const CAPABILITIES: readonly CodexCapability[] = ['terminalToolsEnabled', 'planToolEnabled', 'patchToolEnabled']
+const CAPABILITIES: readonly CodexCapability[] = ['planToolEnabled', 'patchToolEnabled']
 
 export interface CodexToolPolicyResolver {
   /** Undefined means an older, unsnapshotted Agent retains the compatibility path. */

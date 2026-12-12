@@ -192,6 +192,6 @@ export async function harness() {
 export const fsNames = ['read', 'read_image', 'glob', 'grep', 'edit', 'write', 'apply_patch'] as const
 
 export function individualRule(preset: string, tools: readonly ToolActionRule[]): ToolPolicyRule {
-  return { preset, replaceShell: false, replacePlan: false, tools }
+  return { preset, replacePlan: false, tools }
 }
 

@@ -235,7 +235,7 @@ describe('context window contracts and composer quick-adjust control', () => {
     expect(hiddenHtml).toBe('')
   })
 
-  it('shows the ephemeral API Pro toggle only for eligible non-Codex-Connect GPT-5.6/6+ models', () => {
+  it('shows the ephemeral API Pro toggle only for verified Pro-capable official OpenAI API models', () => {
     const storeFor = (snapshot: unknown) => ({ subscribe: () => () => {}, getSnapshot: () => snapshot })
     const makeProps = (settingsValue: Record<string, unknown>, dirSnapshot: unknown, sessionId?: string) => ({
       sessionId,
@@ -247,9 +247,13 @@ describe('context window contracts and composer quick-adjust control', () => {
       t: (key: string) => key,
     }) as any
 
-    expect(isProModeEligible({ status: 'ready', current: { provider: 'openai', model: 'gpt-6.3-astra' } }, true)).toBe(true)
+    expect(isProModeEligible({ status: 'ready', current: { provider: 'openai', model: 'gpt-6.2-astra' } }, true)).toBe(true)
     expect(isProModeEligible({ status: 'ready', current: { provider: 'openai', model: 'gpt-6.2-sol' } }, true)).toBe(true)
+    expect(isProModeEligible({ status: 'ready', current: { provider: 'openai', model: 'gpt-6.2-sol-2026-11-17' } }, true)).toBe(true)
     expect(isProModeEligible({ status: 'ready', current: { provider: 'openai', model: 'gpt-5.6-sol' } }, true)).toBe(true)
+    expect(isProModeEligible({ status: 'ready', current: { provider: 'openai', model: 'gpt-6.3-astra' } }, true)).toBe(false)
+    expect(isProModeEligible({ status: 'ready', current: { provider: 'openai', model: 'gpt-5.6-cyber' } }, true)).toBe(false)
+    expect(isProModeEligible({ status: 'ready', current: { provider: 'openai', model: 'gpt-6.2-sol-pro' } }, true)).toBe(false)
     expect(isProModeEligible({ status: 'ready', current: { provider: 'x', model: 'gpt-5.6-luna' } }, true, {
       x: { api: 'openai-responses', baseURL: 'https://xcpcai.com/v1' },
       openai: { api: 'openai-responses', baseURL: 'https://api.openai.com/v1' },
@@ -289,6 +293,13 @@ describe('context window contracts and composer quick-adjust control', () => {
       'session-1',
     )))
     expect(hiddenOnConnect).toBe('')
+
+    const hiddenOnGpt63Astra = renderToStaticMarkup(createElement(ProModeControl, makeProps(
+      { proModeControlEnabled: true },
+      { status: 'ready', current: { provider: 'openai', model: 'gpt-6.3-astra' } },
+      'session-1',
+    )))
+    expect(hiddenOnGpt63Astra).toBe('')
 
     const hiddenOnLegacyPro = renderToStaticMarkup(createElement(ProModeControl, makeProps(
       { proModeControlEnabled: true },

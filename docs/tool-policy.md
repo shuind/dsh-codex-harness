@@ -4,23 +4,20 @@
 
 ## 改什么，不改什么
 
-为选中的预设创建 Agent 时，插件在该 Agent 的子作用域中限制继承工具，并按配置注册 Codex 执行、计划与可选补丁工具。原预设的 Persona 和插件声明保持不变，不编辑其它预设的 YAML。调用继续走宿主的工具执行器、审批、沙箱和日志机制，真实失败仍保留。
+为选中的预设创建 Agent 时，插件在该 Agent 的子作用域中限制继承工具，并按配置注册 Codex 计划与可选补丁工具（Shell 命令统一复用 DSH 原生 `bash` / `pwsh` 与后台自动唤醒 `jobs`）。原预设的 Persona 和插件声明保持不变，不编辑其它预设的 YAML。调用继续走宿主的工具执行器、审批、沙箱和日志机制，真实失败仍保留。
 
 默认及可选替换规则：
 
 | 原能力 | 替换后 |
 | --- | --- |
-| 存在且允许调用的原生 `bash` / `pwsh` | `exec_command` + `write_stdin`（默认启用） |
 | 存在且允许调用的原生 `todo_write` | `update_plan`（默认启用） |
 | 存在且允许调用的原生 `edit` / `write` | 可选共用 `apply_patch`（`codex-patch`，`replacePatch` 默认 `false`） |
 | 任意无条件源工具 | `defer`（按需延迟加载：第 1 步隐藏并注入 `activate_tools`，激活后于下一步通过 DSH `tool-addition` + `deferLoading: true` 生效） |
-| `read` / `read_image` / `apply_patch` / `glob` / `grep` | 保留原定义 |
+| `bash` / `pwsh` / `read` / `read_image` / `apply_patch` / `glob` / `grep` | 保留原定义 |
 
-不存在的源能力不会凭空补上；同名目标工具冲突和无法安全保留激活条件的源工具明确拒绝，不用无条件包装掩盖问题。此适配针对当前版本原生执行与计划工具；第三方同名工具或按工具名实施的额外策略，需要单独审计。
+不存在的源能力不会凭空补上；同名目标工具冲突和无法安全保留激活条件的源工具明确拒绝，不用无条件包装掩盖问题。此适配针对当前版本原生计划与文件编辑工具；第三方同名工具或按工具名实施的额外策略，需要单独审计。
 
 `update_plan` 采用至多一个 `in_progress` 的计划语义，不等同于允许多个任务并行的 `todo_write`。需要并行任务列表的预设可以关闭计划替换。
-
-执行替换复用宿主的单次审批与沙箱策略；仅沙箱执行器展示 `sandbox_permissions` / `justification`，授权只覆盖本次原命令。拒绝、取消或缺少审批通道时不启动命令。沙箱执行器下 `tty=true` 因无法承载单次策略而明确拒绝；交互终端需求应保留原终端工具或关闭执行替换。`write_stdin` 不能给已经启动的进程升级权限。底层执行器失败和沙箱拒绝标记不会被当成成功吞掉。
 
 ## 设置
 
@@ -30,7 +27,7 @@
 2. 按命令、计划、文件及其它分组选择具体工具的“不改动”“隐藏”或已支持的替代方案。分组不提供联动总开关。
 3. 检查变更摘要，点击“保存此预设”；新建或重载 Agent 后生效。
 
-`exec_command + write_stdin` 是启动与续读的一组配套能力，作为同一个适配方案提供；其它工具没有适配器时只提供不改动/隐藏。
+其它工具没有适配器时只提供启用 / 延迟 / 隐藏。
 
 切换预设会保留各自草稿，但保存只把当前预设合并入已接受的服务器规则，不顺便提交其它草稿。自己的成功提交仅在完整接受值与预期一致、其它目标基线未变时更新其它草稿版本；外部并发修改仍拒绝并保留草稿。
 
@@ -53,16 +50,15 @@
   config:
     rules:
       - preset: standard
-        replaceShell: false
         replacePlan: false
         tools:
-          - name: pwsh
-            action: codex-exec
           - name: todo_write
-            action: keep
+            action: codex-plan
+          - name: edit
+            action: codex-patch
 ```
 
-`tools` 中每个 `{ name, action }` 是明确的逐工具选择，优先于本规则的旧 allow / deny 和大类默认；它不能解除其它插件的限制。动作包括 `keep`、`hide`、`defer`、`codex-exec`、`codex-plan`、`codex-patch`。执行适配仅接受 `bash/pwsh`，计划适配仅接受 `todo_write`，补丁适配仅接受 `edit/write`（任一或两者均映射到同一个 `apply_patch` 注册）；`defer` 接受任意非条件、非 `activate_tools` 的继承源工具，并在第 1 步通过 `when` 准入与 `activate_tools` 实现与 DSH `0.2.2` `tool-addition` / `deferLoading: true` 兼容的渐进激活；未知工具、重复名称和不匹配的适配会拒绝。`replacePatch` 默认为 `false`以保留原生文件工具，如需通过大类开关替换可显式设为 `true`。
+`tools` 中每个 `{ name, action }` 是明确的逐工具选择，优先于本规则的旧 allow / deny 和大类默认；它不能解除其它插件的限制。动作包括 `keep`、`hide`、`defer`、`codex-plan`、`codex-patch`。计划适配仅接受 `todo_write`，补丁适配仅接受 `edit/write`（任一或两者均映射到同一个 `apply_patch` 注册）；`defer` 接受任意非条件、非 `activate_tools` 的继承源工具，并在第 1 步通过 `when` 准入与 `activate_tools` 实现与 DSH `0.2.2` `tool-addition` / `deferLoading: true` 兼容的渐进激活；未知工具、重复名称和不匹配的适配会拒绝。`replacePatch` 默认为 `false`以保留原生文件工具，如需通过大类开关替换可显式设为 `true`。
 
 在实验性的 `codex-hybrid` 预设中，`hybrid-executor` 默认将 `create_goal`、`get_goal`、`ralph`、`subagent_fork`、`todo_write`、`update_goal`、`workflow` 设为 `defaultDeferred`；若未显式覆写，策略层与设置界面都会将其默认显示为 `defer`，且可随时按需改为 `keep` 或 `hide`。已激活的延迟工具会在压缩完成（`compaction/end`，包含本地摘要压缩与远程加密压缩）时结算压缩前轮次热度：若连续超过 `2` 轮（`DEFERRED_RECENT_TURN_WINDOW`）未再激活或实际执行，则在压缩完成后自动收起以节省下半场 Token（压缩进行期间保持原工具集以复用前缀缓存，静态目录 `codex:deferred-tools` 保持不变）。
 

@@ -9,8 +9,9 @@ import type {} from '@deepseek-ai/dsh-system-prompt'
 import { defineTool, parameterSchemaSpecToJsonSchema, projectToolSchema, RUN_CODE_NAME, ToolNotFoundError } from '@deepseek-ai/dsh-tools'
 import type { ToolBatchInput, ToolBatchResult, ToolDefinition, ToolExecutor, ToolModelInput, ToolPromptSection } from '@deepseek-ai/dsh-tools'
 import { executeToolBatch, toolErrorMessage, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
+import { createInspectTool } from './inspect.ts'
 import { renderHybridToolsSdk } from './hybrid-sdk.ts'
-import { CodeResetFailedError, HybridProgramCalls, renderRunCodeValue } from './program-calls.ts'
+import { CodeResetFailedError, HybridProgramCalls, renderRunCodeText } from './program-calls.ts'
 import {
   escalationGuidance,
   executeHybridRunCode,
@@ -18,14 +19,15 @@ import {
   resolveProgramFormat,
   resolveRunCodeDescription,
   resolveSandboxPolicy,
+  type HybridDispatchHost,
   type RunCodeArgs,
   type RunCodeOutput,
 } from './subcall-scheduler.ts'
 
 /** Direct wire tools called natively alongside `run_code` (omitted from `tools:sdk`). */
 export const DEFAULT_HYBRID_DIRECT_TOOLS = [
-  'exec_command',
-  'write_stdin',
+  'bash',
+  'pwsh',
   'apply_patch',
   'update_plan',
   'activate_tools',
@@ -44,6 +46,12 @@ export const DEFAULT_HYBRID_DIRECT_TOOLS = [
 ] as const
 
 export interface Config {
+  /** Register a direct, read-only composite in this preset scope. */
+  enableInspect: boolean
+  /** Render compact SDK signatures instead of full generated type maps. */
+  compactSdk: boolean
+  /** Limit model-facing program output; zero keeps the original unbounded renderer. */
+  maxRunCodeOutputChars: number
   /** Native wire tools kept directly callable (not placed in `tools:sdk`). */
   directTools: string[]
   /** Source tools hidden from the preset scope while keeping companion plugins (e.g. `todos` projection). */
@@ -54,13 +62,16 @@ export interface Config {
   allowNestedDirectTools: boolean
   /** Maximum concurrent direct/outer calls in one model batch. */
   maxParallelToolCalls: number
-  /** Maximum overlapping concurrency-safe subcalls inside `run_code`. */
+  /** Maximum overlapping concurrency-safe subcalls inside `run_code` or `inspect`. */
   maxParallelSubCalls: number
   /** Nested tool-call attempts per minute of runtime timeout budget. */
   maxSubCallsPerMinute: number
 }
 
 export const Config: z<Partial<Config>, Config> = z.object({
+  enableInspect: z.boolean().default(false),
+  compactSdk: z.boolean().default(false),
+  maxRunCodeOutputChars: z.natural().default(0),
   directTools: z.array(z.string()).default([...DEFAULT_HYBRID_DIRECT_TOOLS]),
   hiddenTools: z.array(z.string()).default([]),
   deferredTools: z.array(z.string()).default([]),
@@ -72,7 +83,7 @@ export const Config: z<Partial<Config>, Config> = z.object({
 
 const HYBRID_INSTRUCTION = [
   'This session uses an asymmetric hybrid tool architecture:',
-  `- Direct wire tools (such as \`apply_patch\`, \`exec_command\`, \`write_stdin\`, \`update_plan\`, \`activate_tools\`, etc.) are declared natively — call them directly as normal tool calls, NOT inside \`${RUN_CODE_NAME}\`.`,
+  `- Direct wire tools (such as \`bash\`/\`pwsh\`, \`apply_patch\`, \`update_plan\`, \`activate_tools\`, etc.) are declared natively — call them directly as normal tool calls, NOT inside \`${RUN_CODE_NAME}\`.`,
   `- SDK-only tools (listed under \`tools:sdk\`, such as file reading/searching, \`web_fetch\`, and subagent helpers) are callable ONLY inside \`${RUN_CODE_NAME}\` via \`await tools.<name>(args)\` — direct tool calls to SDK-only names fail.`,
   `- Prefer batching multiple independent reads/searches in a single \`${RUN_CODE_NAME}\` program with \`Promise.all\`, filtering raw data in code, and returning concise findings before applying edits with \`apply_patch\`.`,
 ].join('\n')
@@ -98,7 +109,7 @@ function unwrapRuntime(runtime: PtcRuntime): PtcRuntime {
 /** Asymmetric hybrid executor: direct Codex tools on the wire + SDK batching via `run_code`. */
 export class CodexHybridExecutor implements ToolExecutor {
   readonly sections: readonly ToolPromptSection[]
-  private readonly pipeline: ToolExecutionPipeline
+  private readonly dispatchHost: HybridDispatchHost
   private readonly config: Config
   private readonly directTools: ReadonlySet<string>
   private readonly hiddenTools: ReadonlySet<string>
@@ -107,7 +118,12 @@ export class CodexHybridExecutor implements ToolExecutor {
 
   constructor(private readonly ctx: Context, config: Partial<Config> = {}) {
     this.config = Config(config)
-    this.directTools = new Set(this.config.directTools.map(item => item.trim()).filter(Boolean))
+    if (this.config.maxRunCodeOutputChars && this.config.maxRunCodeOutputChars < 512) {
+      throw new Error('maxRunCodeOutputChars must be 0 or at least 512')
+    }
+    const directTools = new Set(this.config.directTools.map(item => item.trim()).filter(Boolean))
+    if (this.config.enableInspect) directTools.add('inspect')
+    this.directTools = directTools
     this.hiddenTools = new Set(this.config.hiddenTools.map(item => item.trim()).filter(Boolean))
     this.calls = new HybridProgramCalls(ctx)
     const tools = ctx.tools
@@ -115,7 +131,7 @@ export class CodexHybridExecutor implements ToolExecutor {
       {
         name: 'tools:hybrid',
         order: ctx.systemPrompt.getSectionOrder('PTC_ONLY'),
-        text: HYBRID_INSTRUCTION,
+        text: this.config.compactSdk ? visibleTools => this.hybridGuidance(visibleTools) : HYBRID_INSTRUCTION,
         interpolate: false,
       },
       {
@@ -125,7 +141,7 @@ export class CodexHybridExecutor implements ToolExecutor {
         interpolate: false,
       },
     ]
-    this.pipeline = new ToolExecutionPipeline(ctx, {
+    const pipeline = new ToolExecutionPipeline(ctx, {
       get: (name, scope, toolSet) => (
         this.hiddenTools.has(name)
           ? undefined
@@ -147,6 +163,28 @@ export class CodexHybridExecutor implements ToolExecutor {
         return undefined
       },
     })
+    this.dispatchHost = {
+      ctx, pipeline,
+      allowNestedDirectTools: this.config.allowNestedDirectTools,
+      maxParallelSubCalls: this.config.maxParallelSubCalls,
+      maxSubCallsPerMinute: this.config.maxSubCallsPerMinute,
+      isDirect: name => this.isDirectTool(name),
+    }
+  }
+
+  inspectTool(): ToolDefinition {
+    return createInspectTool(this.dispatchHost)
+  }
+
+  private hybridGuidance(tools: readonly ToolDefinition[]): string {
+    const active = new Set(tools.map(tool => tool.name).filter(name => !this.hiddenTools.has(name)))
+    return [
+      'Call native tools directly. Only use SDK methods inside `run_code`.',
+      this.config.enableInspect && active.has('inspect') && (active.has('read') || active.has('grep'))
+        && 'Prefer `inspect` for quick excerpts, `run_code` for custom filtering.',
+      active.has('apply_patch') && this.isDirectTool('apply_patch') && 'Prefer `apply_patch` for targeted changes.',
+      active.has('write') && !this.isDirectTool('write') && 'Use SDK `write` (file_path, content) for new files or full rewrites; read before overwriting. Return just path/operation.',
+    ].filter(Boolean).join(' ')
   }
 
   isDirectTool(name: string): boolean {
@@ -174,11 +212,12 @@ export class CodexHybridExecutor implements ToolExecutor {
       })),
       runtime.language,
       resolveProgramFormat(runtime),
+      this.config.compactSdk,
     )
   }
 
   execute(input: ToolBatchInput): Promise<ToolBatchResult> {
-    return executeToolBatch(input, this.pipeline, () => this.config.maxParallelToolCalls)
+    return executeToolBatch(input, this.dispatchHost.pipeline, () => this.config.maxParallelToolCalls)
   }
 
   async reset(agent: Agent): Promise<void> {
@@ -205,19 +244,10 @@ export class CodexHybridExecutor implements ToolExecutor {
 
   private createRunCodeTool(): ToolDefinition {
     const ctx = this.ctx
-    const config = this.config
     const calls = this.calls
     const stateOwners = new WeakMap<object, WeakSet<PtcRuntime>>()
-    const runHost = {
-      ctx,
-      pipeline: this.pipeline,
-      allowNestedDirectTools: config.allowNestedDirectTools,
-      maxParallelSubCalls: config.maxParallelSubCalls,
-      maxSubCallsPerMinute: config.maxSubCallsPerMinute,
-      stateOwners,
-      isDirect: (toolName: string) => this.isDirectTool(toolName),
-      unwrapRuntime,
-    }
+    const outputLimit = this.config.maxRunCodeOutputChars
+    const runHost = { ...this.dispatchHost, stateOwners, unwrapRuntime, outputLimit }
 
     const definition = defineTool({
       name: RUN_CODE_NAME,
@@ -246,12 +276,14 @@ export class CodexHybridExecutor implements ToolExecutor {
           },
         },
         render: (_args, value) => {
-          const rendered = value.result === undefined ? '' : renderRunCodeValue(value.result)
-          const parts = [value.logs.join('\n'), rendered].filter(part => part.length > 0)
+          const parts: string[] = []
           if (value.sandbox?.enforcement === 'partial') parts.push('File sandbox enforcement is partial on this host.')
           if (value.sandbox?.denied) {
             parts.push(`The ${value.sandbox.mode} file sandbox denied an operation.${escalationGuidance(ctx.get('ptcRuntime')?.sandboxMode)}`)
           }
+          const reserved = parts.reduce((sum, notice) => sum + notice.length + 1, 0)
+          const rendered = renderRunCodeText(value.logs, value.result, outputLimit ? Math.max(1, outputLimit - reserved) : 0)
+          if (rendered) parts.unshift(rendered)
           return [{ type: 'text', text: parts.length > 0 ? parts.join('\n') : '(run_code completed with no output)' }]
         },
       },
@@ -280,7 +312,8 @@ export class CodexHybridExecutor implements ToolExecutor {
 
     Object.defineProperty(definition, 'description', {
       enumerable: true,
-      get: () => resolveRunCodeDescription(requirePtcRuntime(ctx)),
+      get: () => resolveRunCodeDescription(requirePtcRuntime(ctx))
+        + (outputLimit ? ` Output capped at ${outputLimit} chars; filter large results in code.` : ''),
     })
     Object.defineProperty(definition, 'parameters', {
       enumerable: true,

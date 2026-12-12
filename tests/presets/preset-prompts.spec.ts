@@ -33,7 +33,7 @@ class FixtureLoader extends Loader {
 const PREFIX = 'deployment:persona-prefix' as const
 const SUFFIX = 'deployment:persona-suffix' as const
 function rule(preset: string, text: string) {
-  return { preset, replaceShell: false, replacePlan: false, promptOverrides: [{ name: PREFIX, text }] }
+  return { preset, replacePlan: false, promptOverrides: [{ name: PREFIX, text }] }
 }
 async function fixture() {
   // Preset revisions have their own EntryTree; route only this package to the
@@ -250,7 +250,7 @@ describe('per-Agent current-preset prompt shadows', () => {
     const old = await h.prepare('codex'); await old.publish()
     const before = await h.assemble(old.agent)
     const probe = vi.spyOn(h.registry, 'acquireScope')
-    await h.mount({ rules: [{ preset: 'codex', replaceShell: false, replacePlan: false, tools: [] }] })
+    await h.mount({ rules: [{ preset: 'codex', replacePlan: false, tools: [] }] })
     const candidate = await h.prepare('codex'); await candidate.publish()
     expect(await h.assemble(candidate.agent)).toEqual(before)
     expect(probe).not.toHaveBeenCalled()
@@ -293,7 +293,7 @@ describe('per-Agent current-preset prompt shadows', () => {
     await expect(candidate.publish()).rejects.toThrow(/already registered/)
     expect(h.ctx.tools.get('read', candidate.agent)).toBe(h.read)
     expect(await h.prefix(candidate.agent)).toBe('Agent-owned identity')
-    expect(h.ctx.tools.get('exec_command', candidate.agent)).toBeUndefined()
+    expect(h.ctx.tools.get('update_plan', candidate.agent)).toBeUndefined()
   })
 
   it('rejects client-supplied flags, unknown names, duplicate overrides and dynamic complete metadata', async () => {
@@ -366,7 +366,7 @@ describe('per-Agent current-preset prompt shadows', () => {
     expect(catalogA.toolSummary).toMatchObject({ count: 1 })
 
     const policy = await h.mount({
-      rules: [{ preset: 'a', replaceShell: false, replacePlan: false, disabledPromptSections: ['harness:identity', 'host:policy'] }],
+      rules: [{ preset: 'a', replacePlan: false, disabledPromptSections: ['harness:identity', 'host:policy'] }],
     })
     const a = await h.prepare('a')
     const b = await h.prepare('b')
@@ -410,7 +410,7 @@ describe('per-Agent current-preset prompt shadows', () => {
     expect(defaultAssembled.tools.map(tool => tool.name)).toEqual([expectedShell])
 
     await policy.update({
-      rules: [{ preset: 'freehand-test', replaceShell: false, replacePlan: false, tools: [{ name: 'read', action: 'keep' }] }],
+      rules: [{ preset: 'freehand-test', replacePlan: false, tools: [{ name: 'read', action: 'keep' }] }],
     })
     const agentOverridden = await h.prepare('freehand-test')
     await agentOverridden.publish()
@@ -480,8 +480,8 @@ describe('per-Agent current-preset prompt shadows', () => {
 
     const policy = await h.mount({
       rules: [
-        { preset: 'a', replaceShell: false, replacePlan: false, disabledPromptSections: ['working-directory:current', 'sandbox:policy'] },
-        { preset: 'freehand-ctx', replaceShell: false, replacePlan: false, disabledPromptSections: ['working-directory:current', 'required:runtime'] },
+        { preset: 'a', replacePlan: false, disabledPromptSections: ['working-directory:current', 'sandbox:policy'] },
+        { preset: 'freehand-ctx', replacePlan: false, disabledPromptSections: ['working-directory:current', 'required:runtime'] },
       ],
     })
     const agentA = await h.prepare('a')

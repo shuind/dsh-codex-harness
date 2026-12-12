@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { acceptPresetSave, editPresetDraft, preparePresetSave } from '../../src/client/policy-drafts.ts'
 import type { PresetDrafts } from '../../src/client/policy-drafts.ts'
 import type { ToolPolicyRule } from '../../src/contracts/tool-policy-contract.ts'
-const a: ToolPolicyRule = { preset: 'A', replaceShell: false, replacePlan: false, tools: [{ name: 'read', action: 'hide' }] }
-const b: ToolPolicyRule = { preset: 'B', replaceShell: false, replacePlan: false, tools: [{ name: 'write', action: 'hide' }] }
+const a: ToolPolicyRule = { preset: 'A', replacePlan: false, tools: [{ name: 'read', action: 'hide' }] }
+const b: ToolPolicyRule = { preset: 'B', replacePlan: false, tools: [{ name: 'write', action: 'hide' }] }
 
 describe('per-preset draft concurrency', () => {
   it('merges only A into accepted server rules, then safely rebases untouched B', () => {

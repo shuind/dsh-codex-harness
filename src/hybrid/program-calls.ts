@@ -88,10 +88,26 @@ export function jsonNormalizeArgs(value: unknown): { dispatched: unknown; logged
   return { dispatched: snapshot, logged }
 }
 
-export function renderRunCodeValue(value: PtcJsonValue): string {
-  if (typeof value === 'string') return value
-  const encoded = JSON.stringify(value, null, 2)
-  return encoded ?? String(value)
+// Limit only model-facing text. The canonical result, nested events and
+// additional contexts (including images) remain available to their owners.
+export function boundProgramText(text: string, limit: number): string {
+  if (!limit || text.length <= limit) return text
+  const marker = `\n… [truncated from ${text.length} chars; filter or page the data in code] …\n`
+  const head = Math.ceil((limit - marker.length) * 0.6)
+  const tail = limit - marker.length - head
+  if (head < 1 || tail < 1) return '[truncated]'.slice(0, limit)
+  return text.slice(0, head).replace(/[\uD800-\uDBFF]$/, '') + marker + text.slice(-tail).replace(/^[\uDC00-\uDFFF]/, '')
+}
+
+export function renderRunCodeText(logs: string[], result: PtcJsonValue | undefined, limit: number): string {
+  const log = logs.join('\n')
+  const value = typeof result === 'string' ? result : JSON.stringify(result, null, limit ? 0 : 2) ?? ''
+  if (!log || !value) return boundProgramText(log || value, limit)
+  if (!limit || log.length + value.length + 1 <= limit) return `${log}\n${value}`
+  // Prefer the intentional return value over debug output; keep the tail of both.
+  const available = limit - 1
+  const logBudget = Math.min(log.length, Math.max(Math.floor(available / 3), available - value.length))
+  return `${boundProgramText(log, logBudget)}\n${boundProgramText(value, available - logBudget)}`
 }
 
 interface ActiveCall {

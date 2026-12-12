@@ -68,7 +68,6 @@ export const presetToolCatalogSchema = z.object({
   preset: z.string(),
   registeredOnly: z.literal(true),
   legacyCapabilities: z.object({
-    terminalToolsEnabled: z.boolean().optional(),
     planToolEnabled: z.boolean().optional(),
     patchToolEnabled: z.boolean().optional(),
   }).optional(),
@@ -79,12 +78,12 @@ export const presetToolCatalogSchema = z.object({
     defaultDeferred: z.boolean().optional(),
     defaultHidden: z.boolean().optional(),
     codexTool: z.object({
-      capability: z.enum(['terminalToolsEnabled', 'planToolEnabled', 'patchToolEnabled']),
+      capability: z.enum(['planToolEnabled', 'patchToolEnabled']),
       presetEnabled: z.boolean(),
       presetOverridesLegacy: z.boolean().optional(),
     }).optional(),
     replacements: z.array(z.object({
-      action: z.enum(['codex-exec', 'codex-plan', 'codex-patch']),
+      action: z.enum(['codex-plan', 'codex-patch']),
       tools: z.array(z.string()),
       available: z.boolean(),
       reason: z.enum(['conditional', 'target-exists']).optional(),

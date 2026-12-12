@@ -55,18 +55,28 @@ function containsUnion(text: string): boolean {
   return text.includes(' | ')
 }
 
-function renderObjectNode(node: JsonSchemaNode, indent: number, toolName?: string): string {
+interface RenderOptions {
+  compact?: boolean
+  aliases?: ReadonlyMap<JsonSchemaNode, string>
+}
+
+function renderObjectNode(node: JsonSchemaNode, indent: number, toolName: string | undefined, options: RenderOptions): string {
+  const { compact } = options
   const properties = node.properties ?? {}
   const required = new Set(node.required ?? [])
   const keys = Object.keys(properties).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  if (compact && toolName === 'write') keys.sort((a, b) => Number(b === 'file_path') - Number(a === 'file_path'))
   const lines: string[] = []
   for (const key of keys) {
     const child = properties[key]
     if (child === undefined) continue
-    lines.push(...docLines(child.description, indent + 1, propertyConstraintHint(child, toolName, key)))
+    if (!compact) lines.push(...docLines(child.description, indent + 1, propertyConstraintHint(child, toolName, key)))
     const optional = required.has(key) ? '' : '?'
-    lines.push(`${pad(indent + 1)}${renderKey(key)}${optional}: ${renderNode(child, indent + 1)};`)
+    const value = renderNode(child, indent + 1, undefined, options)
+    lines.push(compact ? `${renderKey(key)}${optional}:${value}` : `${pad(indent + 1)}${renderKey(key)}${optional}: ${value};`)
   }
+  if (compact && node.additionalProperties !== false && indent > 0) lines.push('[k:string]:JsonValue')
+  if (compact) return `{${lines.join(',')}}`
   if (node.additionalProperties !== false) {
     lines.push(`${pad(indent + 1)}[key: string]: JsonValue;`)
   }
@@ -74,17 +84,19 @@ function renderObjectNode(node: JsonSchemaNode, indent: number, toolName?: strin
   return `{\n${lines.join('\n')}\n${pad(indent)}}`
 }
 
-function renderNode(node: JsonSchemaNode, indent: number, toolName?: string): string {
+function renderNode(node: JsonSchemaNode, indent: number, toolName: string | undefined, options: RenderOptions): string {
+  const alias = options.aliases?.get(node)
+  if (alias) return alias
   if (Array.isArray(node.oneOf) && node.oneOf.length > 0) {
-    return node.oneOf.map(branch => renderNode(branch, indent)).join(' | ')
+    return node.oneOf.map(branch => renderNode(branch, indent, undefined, options)).join(' | ')
   }
   switch (node.type) {
     case undefined:
       return 'JsonValue'
     case 'object':
-      return renderObjectNode(node, indent, toolName)
+      return renderObjectNode(node, indent, toolName, options)
     case 'array': {
-      const itemText = node.items === undefined ? 'JsonValue' : renderNode(node.items, indent)
+      const itemText = node.items === undefined ? 'JsonValue' : renderNode(node.items, indent, undefined, options)
       return containsUnion(itemText) ? `(${itemText})[]` : `${itemText}[]`
     }
     case 'string':
@@ -99,10 +111,10 @@ function renderNode(node: JsonSchemaNode, indent: number, toolName?: string): st
 }
 
 /** Render one supported JSON Schema node to TypeScript, degrading invalid schemas safely. */
-export function jsonSchemaToTs(schema: unknown, indent = 0, toolName?: string): string {
+export function jsonSchemaToTs(schema: unknown, indent = 0, toolName?: string, options: RenderOptions = {}): string {
   try {
     assertSupportedJsonSchema(schema)
-    return renderNode(schema, indent, toolName)
+    return renderNode(schema, indent, toolName, options)
   } catch {
     return 'unknown'
   }
@@ -175,11 +187,105 @@ function renderPythonSdk(sorted: readonly HybridToolSdkSchema[], programFormat: 
   ].join('\n')
 }
 
+// Only shorten recognized DSH signatures. Extra parameters (especially
+// permission controls) or unfamiliar descriptions keep the original docs.
+function compactHint(schema: HybridToolSdkSchema): string | undefined {
+  const props = (schema.parameters as JsonSchemaNode)?.properties
+  if (!props) return undefined
+  const signature = `${schema.name}(${Object.keys(props).sort().join(',')})`
+  const hint = (prefix: string, summary: string) => schema.description.startsWith(prefix) ? summary : undefined
+  switch (signature) {
+    case 'read(file_path,limit,offset)': {
+      const description = props.limit?.description ?? ''
+      const cap = READ_DEFAULT_LIMIT_PATTERN.exec(description)?.[1]
+      if (!cap || ALREADY_HAS_UPPER_BOUND.test(description)) return undefined
+      return hint('Read a UTF-8 text file', `UTF-8, 1-based offset. limit <= ${cap}.`)
+    }
+    case 'glob(path,pattern)':
+      return hint('Find files, not directories', 'Files, including hidden/ignored. Basename matches at any depth.')
+    case 'grep(include,path,pattern)':
+      return hint('Search file contents with a ripgrep', 'ripgrep regex; include accepts one non-negated glob.')
+    case 'write(content,file_path)':
+      return hint('Create or fully replace a UTF-8 text file', 'Full UTF-8 file. Pass file_path before content.')
+    case 'job_list()':
+      return hint('List your background jobs', 'Running and finished jobs.')
+    case 'job_output(job_id,timeout_ms,wait)':
+      return hint('Read a background job', 'Stream output since last read or final result. wait defaults false; timeout_ms only applies when waiting, is capped, and never stops the job.')
+    case 'job_kill(job_id,reason)':
+      return hint('Request cancellation of a running background job', 'Request cancellation; reason is logged and forwarded.')
+    case 'web_fetch(url)':
+      return hint('Fetch the content of a specific HTTP(S) URL', 'HTTP(S) text.')
+    case 'list_agents()':
+      return hint('List your entire subagent tree', 'Agent tree including self. Names are root-relative paths. inactive does not imply completion. corrupt/unsupported/unavailable hide descendants, not the ability to message that agent. Direct children notify on finish; no polling.')
+    case 'send_message(agent,message)':
+      return hint('Send a message to an agent', 'Deliver to another agent next step, or start a turn if idle.')
+    case 'interrupt_agent(agent)':
+      return hint('Ask a subagent to stop', 'Request a descendant stop without waiting. Local agents can resume; external stops are permanent. Its children keep running.')
+    case 'list_subagent_models(model,provider)':
+      return hint('Inspect the routes available', '{} lists providers; provider lists models; both list reasoning efforts. Omit empty fields.')
+    case 'wait_agent(timeout_ms)': {
+      const bounds = /from (\d+) through (\d+)\. Defaults to (\d+)/.exec(props.timeout_ms?.description ?? '')
+      if (!bounds) return undefined
+      return hint('Wait for input at your next step', `Wait for input (${bounds[1]}–${bounds[2]} ms, default ${bounds[3]}). Pending input returns immediately (timedOut:false); input arrives after run_code.`)
+    }
+  }
+  return undefined
+}
+
+// Some steps expose only a subset of the job tools. Alias only identical
+// output shapes used more than once, never a hard-coded version of Job.
+function sharedJobType(sorted: readonly HybridToolSdkSchema[]) {
+  const groups = new Map<string, JsonSchemaNode[]>()
+  for (const { name, output } of sorted) {
+    const node = name === 'job_list' ? output?.items
+      : name === 'job_kill' || name === 'job_output' ? output?.properties?.job : undefined
+    if (node?.type !== 'object') continue
+    const type = jsonSchemaToTs(node, 1, undefined, { compact: true })
+    if (type === 'unknown') continue
+    const group = groups.get(type)
+    if (group) group.push(node)
+    else groups.set(type, [node])
+  }
+  for (const [type, nodes] of groups) {
+    if (nodes.length > 1) return { type, aliases: new Map(nodes.map(node => [node, 'Job'])) }
+  }
+}
+
+const JSON_TYPE = 'type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }'
+
+function renderCompactSdk(sorted: readonly HybridToolSdkSchema[], format: PtcProgramFormat): string {
+  const job = sharedJobType(sorted)
+  const options = { compact: true, ...(job && { aliases: job.aliases }) }
+  const methods = sorted.map(schema => {
+    const hint = compactHint(schema)
+    const args = jsonSchemaToTs(schema.parameters, hint === undefined ? 1 : 0, schema.name, { compact: hint !== undefined })
+    const result = jsonSchemaToTs(schema.output, 0, undefined, options)
+    return [
+      ...docLines(hint ?? schema.description, 1),
+      `  ${renderKey(schema.name)}(args: ${args}): Promise<${result}>;`,
+    ].join('\n')
+  })
+  const declarations = [
+    ...(job ? [`type Job = ${job.type}`] : []),
+    'declare const tools: {', ...methods, '}',
+  ].join('\n')
+  return [
+    '## Hybrid SDK (`run_code`)',
+    'Pass JSON objects (`{}` for no args). Batch independent reads with `Promise.all`. Failures throw ToolCallError (toolName, message).',
+    format === 'function-body' ? 'Return or log only needed output.' : 'Only emitted output enters the conversation.',
+    '```ts',
+    ...(declarations.includes('JsonValue') ? [JSON_TYPE] : []),
+    declarations,
+    '```',
+  ].join('\n')
+}
+
 /** Render deterministic SDK declarations for hybrid `run_code` bindings. */
 export function renderHybridToolsSdk(
   schemas: readonly HybridToolSdkSchema[],
   language: 'typescript' | 'python' = 'typescript',
   programFormat: PtcProgramFormat = 'function-body',
+  compact = false,
 ): string {
   if (schemas.length === 0) {
     return [
@@ -190,6 +296,7 @@ export function renderHybridToolsSdk(
   }
   const sorted = [...schemas].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
   if (language === 'python') return renderPythonSdk(sorted, programFormat)
+  if (compact) return renderCompactSdk(sorted, programFormat)
 
   const programDescription = programFormat === 'function-body'
     ? 'the body of an async TypeScript function (erasable syntax only; top-level `await` and `return` work)'
@@ -225,7 +332,7 @@ export function renderHybridToolsSdk(
     `- ${outputInstruction} Image-bearing subtool results are attached automatically after the run; extract only what you need from text/JSON results.`,
     '',
     '```ts',
-    'type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }',
+    JSON_TYPE,
     '',
     declaration,
     '```',

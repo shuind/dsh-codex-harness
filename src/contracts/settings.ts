@@ -36,8 +36,6 @@ export interface CodexSettings {
   systemPrompt?: string
   /** Inject the plugin-owned Codex operating prompt. */
   promptEnabled: boolean
-  /** Deprecated compatibility baseline, snapshotted into future Agent tool plans. */
-  terminalToolsEnabled: boolean
   /** Deprecated tool baseline; also retains the legacy JSON/custom wire-format preference. */
   patchToolEnabled: boolean
   /** Deprecated compatibility baseline, not a live veto of a compiled plan. */
@@ -69,7 +67,6 @@ export const CODEX_SETTINGS_ENTRY: CodexSettings = {
   webSurfacePrompt: DEFAULT_DSH_CORE_WEB_PROMPT,
   systemPrompt: DEFAULT_CODEX_SYSTEM_PROMPT,
   promptEnabled: true,
-  terminalToolsEnabled: true,
   patchToolEnabled: true,
   planToolEnabled: true,
   hostedWebSearchEnabled: true,
@@ -90,7 +87,6 @@ export const CODEX_SETTINGS_SCHEMA: z<CodexSettings> = z.object({
   webSurfacePrompt: z.string().default(DEFAULT_DSH_CORE_WEB_PROMPT),
   systemPrompt: z.string().default(DEFAULT_CODEX_SYSTEM_PROMPT),
   promptEnabled: z.boolean().default(true),
-  terminalToolsEnabled: z.boolean().default(true).hidden(),
   patchToolEnabled: z.boolean().default(true).hidden(),
   planToolEnabled: z.boolean().default(true).hidden(),
   hostedWebSearchEnabled: z.boolean().default(true),

@@ -9,8 +9,8 @@ import { codexToolMetadata } from '../../src/policy/tool-capabilities.ts'
 import { readPresetToolCatalog } from '../../src/presets/preset-tool-catalog.ts'
 import { capability, harness, individualRule } from './policy-harness.ts'
 
-const coreNames = ['exec_command', 'write_stdin', 'apply_patch', 'update_plan']
-const disabledLegacy = { terminalToolsEnabled: false, planToolEnabled: false, patchToolEnabled: false }
+const coreNames = ['apply_patch', 'update_plan']
+const disabledLegacy = { planToolEnabled: false, patchToolEnabled: false }
 
 describe('one snapshotted Codex capability authority', () => {
   it('preserves the effective disabled legacy replacement without installing an unavailable adapter', async () => {
@@ -20,37 +20,38 @@ describe('one snapshotted Codex capability authority', () => {
     await h.mount({ rules: [{ preset: 'target' }] })
     const first = h.prepare('target')
     await first.publish()
-    expect(h.names(first.agent)).not.toEqual(expect.arrayContaining(['pwsh', 'todo_write']))
-    for (const name of ['pwsh', 'todo_write', 'exec_command', 'write_stdin', 'update_plan']) {
+    expect(h.names(first.agent)).not.toContain('todo_write')
+    expect(h.names(first.agent)).toContain('pwsh')
+    for (const name of ['todo_write', 'update_plan']) {
       expect(h.ctx.tools.get(name, first.agent)).toBeUndefined()
     }
     h.setLegacy({})
-    expect(await h.visible(first.agent)).not.toContain('exec_command')
+    expect(await h.visible(first.agent)).not.toContain('update_plan')
     const second = h.prepare('target')
     await second.publish()
-    expect(await h.visible(second.agent)).toEqual(expect.arrayContaining(['exec_command', 'write_stdin', 'update_plan']))
+    expect(await h.visible(second.agent)).toContain('update_plan')
   })
 
   it('fully installs explicit replacement choices over old shared false without affecting another preset', async () => {
     const h = await harness()
     h.setLegacy(disabledLegacy)
-    h.preset('target')
-    const native = h.preset('native')
+    h.preset('target', ['pwsh', 'todo_write', 'edit', 'read'])
+    const native = h.preset('native', ['pwsh', 'todo_write', 'edit', 'read'])
     await h.mount({ rules: [individualRule('target', [
-      { name: 'pwsh', action: 'codex-exec' }, { name: 'todo_write', action: 'codex-plan' },
+      { name: 'edit', action: 'codex-patch' }, { name: 'todo_write', action: 'codex-plan' },
     ])] })
     const first = h.prepare('target')
     const sibling = h.prepare('native')
     await first.publish()
     await sibling.publish()
-    expect(await h.visible(first.agent)).toEqual(expect.arrayContaining(['exec_command', 'write_stdin', 'update_plan']))
-    expect((await h.dispatch(first.agent, 'exec_command', { cmd: 'complete' })).results[0]!.result.isError).toBe(false)
+    expect(await h.visible(first.agent)).toEqual(expect.arrayContaining(['pwsh', 'apply_patch', 'update_plan']))
+    expect((await h.dispatch(first.agent, 'apply_patch', { input: '*** Begin Patch\n*** Add File: via-authority.txt\n+ok\n*** End Patch' })).results[0]!.result.isError).toBe(false)
     expect((await h.dispatch(first.agent, 'update_plan', { plan: [{ step: 'Plan authority', status: 'in_progress' }] })).results[0]!.result.isError).toBe(false)
-    expect(h.ctx.tools.get('pwsh', sibling.agent)).toBe(native.definitions.pwsh)
+    expect(h.ctx.tools.get('edit', sibling.agent)).toBe(native.definitions.edit)
     expect(h.ctx.tools.get('todo_write', sibling.agent)).toBe(native.definitions.todo_write)
-    expect(h.ctx.tools.get('exec_command', sibling.agent)).toBeUndefined()
-    h.setLegacy({ terminalToolsEnabled: true, planToolEnabled: false })
-    expect(await h.visible(first.agent)).toEqual(expect.arrayContaining(['exec_command', 'write_stdin', 'update_plan']))
+    expect(h.ctx.tools.get('apply_patch', sibling.agent)).toBeUndefined()
+    h.setLegacy({ patchToolEnabled: true, planToolEnabled: false })
+    expect(await h.visible(first.agent)).toEqual(expect.arrayContaining(['apply_patch', 'update_plan']))
   })
 
   it('lets explicit Core keep override a deprecated shared false at both admission and execution', async () => {
@@ -61,14 +62,13 @@ describe('one snapshotted Codex capability authority', () => {
     const candidate = h.prepare('core')
     await candidate.publish()
     expect(await h.visible(candidate.agent)).toEqual(expect.arrayContaining(coreNames))
-    expect((await h.dispatch(candidate.agent, 'exec_command', { cmd: 'complete' })).results[0]!.result.isError).toBe(false)
     expect((await h.dispatch(candidate.agent, 'update_plan', { plan: [{ step: 'Keep Core', status: 'pending' }] })).results[0]!.result.isError).toBe(false)
     expect((await h.dispatch(candidate.agent, 'apply_patch', { input: '*** Begin Patch\n*** Add File: virtual.txt\n+test\n*** End Patch' })).results[0]!.result.isError).toBe(false)
     expect(h.patchWrites).toHaveBeenCalledOnce()
-    const unguard = candidate.agent.ctx.get('tools')!.guard(exec => exec.name === 'exec_command' ? 'original permission denied' : undefined)
-    expect((await h.dispatch(candidate.agent, 'exec_command', { cmd: 'must-not-run' })).results[0]!.result).toMatchObject({ isError: true, error: { message: 'original permission denied' } })
+    const unguard = candidate.agent.ctx.get('tools')!.guard(exec => exec.name === 'apply_patch' ? 'original permission denied' : undefined)
+    expect((await h.dispatch(candidate.agent, 'apply_patch', { input: '*** Begin Patch\n*** Add File: blocked.txt\n+no\n*** End Patch' })).results[0]!.result).toMatchObject({ isError: true, error: { message: 'original permission denied' } })
     unguard()
-    expect(h.executeShell).toHaveBeenCalledTimes(1)
+    expect(h.patchWrites).toHaveBeenCalledTimes(1)
   })
 
   it('keeps local Core false authoritative while the policy action still says keep', async () => {
@@ -86,17 +86,15 @@ describe('one snapshotted Codex capability authority', () => {
       expect(effectiveToolAction(rule, name, { legacyCapabilities: disabledLegacy, codexTool: metadata })).toBe('keep')
     }
     const exec = { agent: candidate.agent, signal: new AbortController().signal } as never
-    await expect(source.definitions.exec_command!.execute({ cmd: 'must-not-run' }, exec)).rejects.toThrow(/disabled in Codex/)
     await expect(source.definitions.apply_patch!.execute({ input: 'invalid' }, exec)).rejects.toThrow(/disabled in Codex/)
     await expect(source.definitions.update_plan!.execute({ plan: [] }, exec)).rejects.toThrow(/disabled in Codex/)
-    expect(h.executeShell).not.toHaveBeenCalled()
     expect(h.patchWrites).not.toHaveBeenCalled()
   })
 
   it('preserves a pre-existing explicit local true override of shared false', async () => {
     const h = await harness()
     h.setLegacy(disabledLegacy)
-    const source = await h.corePreset('core', { terminalToolsEnabled: true, planToolEnabled: true, patchToolEnabled: true })
+    const source = await h.corePreset('core', { planToolEnabled: true, patchToolEnabled: true })
     await h.mount()
     const candidate = h.prepare('core')
     await candidate.publish()
@@ -106,7 +104,7 @@ describe('one snapshotted Codex capability authority', () => {
       expect(metadata).toMatchObject({ presetEnabled: true, presetOverridesLegacy: true })
       expect(effectiveToolAction(undefined, name, { legacyCapabilities: disabledLegacy, codexTool: metadata })).toBe('keep')
     }
-    expect((await h.dispatch(candidate.agent, 'exec_command', { cmd: 'complete' })).results[0]!.result.isError).toBe(false)
+    expect((await h.dispatch(candidate.agent, 'update_plan', { plan: [{ step: 'Local override', status: 'pending' }] })).results[0]!.result.isError).toBe(false)
   })
 
   it('snapshots old defaults even without a rule, while pre-existing Agents keep the old live path', async () => {
@@ -121,7 +119,7 @@ describe('one snapshotted Codex capability authority', () => {
     h.setLegacy(disabledLegacy)
     expect(await h.visible(old.agent)).toEqual(['read'])
     expect(await h.visible(first.agent)).toEqual(expect.arrayContaining(coreNames))
-    expect((await h.dispatch(first.agent, 'exec_command', { cmd: 'snapshot body' }, admitted)).results[0]!.result.isError).toBe(false)
+    expect((await h.dispatch(first.agent, 'update_plan', { plan: [{ step: 'Snapshot body', status: 'pending' }] }, admitted)).results[0]!.result.isError).toBe(false)
     const second = h.prepare('core')
     await second.publish()
     expect(await h.visible(second.agent)).toEqual(['read'])
@@ -139,7 +137,7 @@ describe('one snapshotted Codex capability authority', () => {
     await candidate.publish()
     expect(await h.visible(candidate.agent)).toEqual(coreNames)
     for (const name of coreNames) expect(codexToolMetadata(source.definitions[name]!)).toBeUndefined()
-    expect((await h.dispatch(candidate.agent, 'exec_command', {})).results[0]!.result.isError).toBe(false)
+    expect((await h.dispatch(candidate.agent, 'apply_patch', {})).results[0]!.result.isError).toBe(false)
   })
 
   it('keeps catalog preview and actual Core admission aligned without evaluating conditions', async () => {
@@ -148,7 +146,7 @@ describe('one snapshotted Codex capability authority', () => {
     const source = await h.corePreset('core', { planToolEnabled: true })
     const catalog = await readPresetToolCatalog(h.ctx, 'core')
     expect(catalog.legacyCapabilities).toEqual(disabledLegacy)
-    expect(catalog.tools.find(tool => tool.name === 'exec_command')?.codexTool).toEqual({ capability: 'terminalToolsEnabled', presetEnabled: true })
+    expect(catalog.tools.find(tool => tool.name === 'apply_patch')?.codexTool).toEqual({ capability: 'patchToolEnabled', presetEnabled: true })
     expect(catalog.tools.find(tool => tool.name === 'update_plan')?.codexTool).toEqual({ capability: 'planToolEnabled', presetEnabled: true, presetOverridesLegacy: true })
     expect(catalog.tools.find(tool => tool.name === 'read')?.codexTool).toBeUndefined()
     await h.mount()
@@ -164,14 +162,14 @@ describe('one snapshotted Codex capability authority', () => {
   it('still fails explicit conditional replacement atomically when the old capability was disabled', async () => {
     const h = await harness()
     h.setLegacy(disabledLegacy)
-    const source = h.preset('target', ['pwsh', 'read'], { pwsh: () => false })
+    const source = h.preset('target', ['todo_write', 'read'], { todo_write: () => false })
     await h.mount({ rules: [individualRule('target', [
-      { name: 'read', action: 'hide' }, { name: 'pwsh', action: 'codex-exec' },
+      { name: 'read', action: 'hide' }, { name: 'todo_write', action: 'codex-plan' },
     ])] })
     const candidate = h.prepare('target')
     await expect(candidate.publish()).rejects.toThrow(/conditional source tool/)
     expect(h.names(candidate.agent)).toEqual(Object.keys(source.definitions))
-    expect(h.ctx.tools.get('exec_command', candidate.agent)).toBeUndefined()
+    expect(h.ctx.tools.get('update_plan', candidate.agent)).toBeUndefined()
   })
 })
 
@@ -264,7 +262,6 @@ describe('progressive deferred tool loading (deferLoading: true)', () => {
     await plugin.dispose()
     const secondPlugin = await h.mount({ rules: [{
       preset: 'hybrid-defaults',
-      replaceShell: false,
       replacePlan: false,
       tools: [
         { name: 'workflow', action: 'keep' },

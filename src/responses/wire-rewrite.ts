@@ -17,7 +17,7 @@ export type { JsonObject }
 export interface CodexRequestWireOptions {
   /** Provider-facing request option preserved by older DSH LLM adapters. */
   serviceTier?: string
-  /** Optional Responses reasoning mode override (e.g. 'pro' for GPT-5.6/6+). */
+  /** Optional Responses reasoning mode override (e.g. 'pro' for supported GPT-5.6–6.2 models). */
   reasoningMode?: 'standard' | 'pro'
   /** Enable background+stream resilient execution on the official OpenAI Responses API. */
   backgroundStream?: boolean
@@ -126,60 +126,51 @@ function applyPatchInputOfCall(item: JsonObject): { callId: string; input: strin
   return typeof input === 'string' ? { callId: item.call_id, input } : undefined
 }
 
-export function canRewriteApplyPatchHistory(body: JsonObject): boolean {
-  if (!Array.isArray(body.input)) return true
-  return body.input.every(item => {
-    if (typeof item !== 'object' || item === null) return true
+// Validate and convert together so each historical patch is decoded only once.
+// An invalid call discards the draft, including any already converted calls.
+function tryRewriteApplyPatchHistory(body: JsonObject): JsonObject | undefined {
+  if (!Array.isArray(body.input)) return body
+  const applyCallIds = new Set<string>()
+  let input: unknown[] | undefined
+  for (const [index, item] of body.input.entries()) {
+    if (typeof item !== 'object' || item === null) continue
     const value = item as JsonObject
-    return value.type !== 'function_call' || value.name !== 'apply_patch'
-      || applyPatchInputOfCall(value) !== undefined
-  })
+    if (value.name !== 'apply_patch') continue
+    if (value.type === 'custom_tool_call' && typeof value.call_id === 'string') {
+      applyCallIds.add(value.call_id)
+    }
+    if (value.type !== 'function_call') continue
+    const call = applyPatchInputOfCall(value)
+    if (call === undefined) return undefined
+    applyCallIds.add(call.callId)
+    input ??= body.input.slice()
+    input[index] = {
+      type: 'custom_tool_call',
+      call_id: call.callId,
+      name: 'apply_patch',
+      input: call.input,
+      ...typeof value.id === 'string' && !value.id.startsWith('fc_') ? { id: value.id } : {},
+    }
+  }
+  // Match outputs by id even when supplied before the corresponding call.
+  if (applyCallIds.size === 0) return body
+  for (const [index, item] of body.input.entries()) {
+    if (typeof item !== 'object' || item === null) continue
+    const value = item as JsonObject
+    if (value.type !== 'function_call_output' || typeof value.call_id !== 'string' || !applyCallIds.has(value.call_id)) continue
+    input ??= body.input.slice()
+    input[index] = { type: 'custom_tool_call_output', call_id: value.call_id, output: value.output }
+  }
+  return input === undefined ? body : { ...body, input }
+}
+
+export function canRewriteApplyPatchHistory(body: JsonObject): boolean {
+  return tryRewriteApplyPatchHistory(body) !== undefined
 }
 
 /** Replay apply_patch calls as custom tool items after pi-ai's generic conversion. */
 export function rewriteCodexApplyPatchHistory(body: JsonObject): JsonObject {
-  if (!Array.isArray(body.input) || !canRewriteApplyPatchHistory(body)) return body
-  const applyCallIds = new Set<string>()
-  for (const item of body.input) {
-    if (typeof item !== 'object' || item === null) continue
-    const value = item as JsonObject
-    if (value.type === 'custom_tool_call' && value.name === 'apply_patch' && typeof value.call_id === 'string') {
-      applyCallIds.add(value.call_id)
-    }
-    const call = applyPatchInputOfCall(value)
-    if (call !== undefined) applyCallIds.add(call.callId)
-  }
-  if (applyCallIds.size === 0) return body
-
-  let changed = false
-  const input = body.input.map(item => {
-    if (typeof item !== 'object' || item === null) return item
-    const value = item as JsonObject
-    const call = applyPatchInputOfCall(value)
-    if (call !== undefined) {
-      const next: JsonObject = {
-        type: 'custom_tool_call',
-        call_id: call.callId,
-        name: 'apply_patch',
-        input: call.input,
-      }
-      if (typeof value.id === 'string' && !value.id.startsWith('fc_')) next.id = value.id
-      changed = true
-      return next
-    }
-    if (value.type === 'function_call_output'
-      && typeof value.call_id === 'string'
-      && applyCallIds.has(value.call_id)) {
-      changed = true
-      return {
-        type: 'custom_tool_call_output',
-        call_id: value.call_id,
-        output: value.output,
-      }
-    }
-    return item
-  })
-  return changed ? { ...body, input } : body
+  return tryRewriteApplyPatchHistory(body) ?? body
 }
 
 /** Detect provider-native compaction triggers owned by adapters such as `dsh-codex-connect`. */
@@ -194,19 +185,30 @@ export function rewriteCodexResponsesBody(
   body: JsonObject,
   options: Pick<CodexRequestWireOptions, 'hostedWebSearch' | 'customApplyPatch' | 'trustedCheckpoints'> = {},
 ): JsonObject {
-  let next = body
-  if (options.hostedWebSearch !== false && hasWebSearchTool(next)) {
-    next = addHostedWebSearch(next, options.trustedCheckpoints)
-  } else if (hasRemoteCompaction(next, options.trustedCheckpoints)) {
-    next = replaceRemoteCompactions(next, options.trustedCheckpoints)
+  return rewriteCodexTools(replaceRemoteCompactions(body, options.trustedCheckpoints), options).body
+}
+
+/** Rewrite tools on an already expanded body and report which capabilities were actually used. */
+export function rewriteCodexTools(
+  body: JsonObject,
+  options: Pick<CodexRequestWireOptions, 'hostedWebSearch' | 'customApplyPatch'>,
+): { body: JsonObject; usesHostedWebSearch: boolean; usesCustomApplyPatch: boolean } {
+  const usesHostedWebSearch = options.hostedWebSearch !== false && hasWebSearchTool(body)
+  const patched = options.customApplyPatch !== false && hasFunctionApplyPatchTool(body)
+    ? tryRewriteApplyPatchHistory(body)
+    : undefined
+  const next = patched === undefined ? body : addCodexApplyPatch(patched)
+  return {
+    body: usesHostedWebSearch ? withHostedSearchTool(next) : next,
+    usesHostedWebSearch,
+    usesCustomApplyPatch: patched !== undefined,
   }
-  if (options.customApplyPatch !== false
-    && hasFunctionApplyPatchTool(next)
-    && canRewriteApplyPatchHistory(next)) {
-    next = addCodexApplyPatch(next)
-    next = rewriteCodexApplyPatchHistory(next)
-  }
-  return next
+}
+
+function withHostedSearchTool(body: JsonObject): JsonObject {
+  const tools = Array.isArray(body.tools) ? body.tools.filter(tool => !isWebSearchTool(tool)) : []
+  tools.push({ type: 'web_search', external_web_access: true })
+  return { ...body, tools }
 }
 
 /** Convert a generic DSH Responses tool list to the hosted Codex variant. */
@@ -214,9 +216,7 @@ export function addHostedWebSearch(
   body: JsonObject,
   trustedCheckpoints?: ReadonlySet<string>,
 ): JsonObject {
-  const tools = Array.isArray(body.tools) ? body.tools.filter(tool => !isWebSearchTool(tool)) : []
-  tools.push({ type: 'web_search', external_web_access: true })
-  return { ...replaceRemoteCompactions(body, trustedCheckpoints), tools }
+  return withHostedSearchTool(replaceRemoteCompactions(body, trustedCheckpoints))
 }
 
 function trustedMarkerInInputItem(
@@ -242,13 +242,19 @@ export function replaceRemoteCompactions(
   body: JsonObject,
   trustedCheckpoints?: ReadonlySet<string>,
 ): JsonObject {
-  if (!Array.isArray(body.input)) return body
-  const input = body.input.flatMap(item => {
+  if (!Array.isArray(body.input) || trustedCheckpoints?.size === 0) return body
+  let input: unknown[] | undefined
+  for (const [index, item] of body.input.entries()) {
     const inner = trustedMarkerInInputItem(item, trustedCheckpoints)
-    if (inner === undefined) return [item]
-    return decodeRemoteCompactionMarker(inner) ?? [item]
-  })
-  return { ...body, input }
+    const replacement = inner === undefined ? undefined : decodeRemoteCompactionMarker(inner)
+    if (replacement === undefined) {
+      input?.push(item)
+    } else {
+      input ??= body.input.slice(0, index)
+      input.push(...replacement)
+    }
+  }
+  return input === undefined ? body : { ...body, input }
 }
 
 export function hasRemoteCompaction(

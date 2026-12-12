@@ -1,6 +1,6 @@
 {
   "name": "@shuind/dsh-codex-harness",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "packageManager": "pnpm@9.15.9",
   "description": "Save tokens via deferred tools, hybrid batching, and a zero-prompt Freehand minimal preset (single pwsh/bash shell); customize tools, prompts, and runtime-context muting per preset, with quick context/Fast/compact controls, official OpenAI API Pro mode, and shared Codex Connect search/image/subagents.",
   "type": "module",
@@ -161,10 +161,11 @@
     "@deepseek-ai/dsh-shell-env": ">=0.2.2-rc.1 <0.2.3",
     "@deepseek-ai/dsh-subagent": ">=0.2.2-rc.1 <0.2.3",
     "@deepseek-ai/dsh-system-prompt": ">=0.2.2-rc.1 <0.2.3",
-    "@deepseek-ai/dsh-terminal": ">=0.2.2-rc.1 <0.2.3",
     "@deepseek-ai/dsh-token-meter": ">=0.2.2-rc.1 <0.2.3",
+    "@deepseek-ai/dsh-tool-bash": ">=0.2.2-rc.1 <0.2.3",
     "@deepseek-ai/dsh-tool-fs": ">=0.2.2-rc.1 <0.2.3",
     "@deepseek-ai/dsh-tool-jobs": ">=0.2.2-rc.1 <0.2.3",
+    "@deepseek-ai/dsh-tool-pwsh": ">=0.2.2-rc.1 <0.2.3",
     "@deepseek-ai/dsh-tool-todo": ">=0.2.2-rc.1 <0.2.3",
     "@deepseek-ai/dsh-tool-web": ">=0.2.2-rc.1 <0.2.3",
     "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1 <0.2.3",
@@ -261,16 +262,19 @@
     "@deepseek-ai/dsh-system-prompt": {
       "optional": true
     },
-    "@deepseek-ai/dsh-terminal": {
+    "@deepseek-ai/dsh-token-meter": {
       "optional": true
     },
-    "@deepseek-ai/dsh-token-meter": {
+    "@deepseek-ai/dsh-tool-bash": {
       "optional": true
     },
     "@deepseek-ai/dsh-tool-fs": {
       "optional": true
     },
     "@deepseek-ai/dsh-tool-jobs": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tool-pwsh": {
       "optional": true
     },
     "@deepseek-ai/dsh-tool-todo": {
@@ -365,11 +369,10 @@
     "@deepseek-ai/dsh-subprocess": "0.2.2-rc.5",
     "@deepseek-ai/dsh-subprocess-local": "0.2.2-rc.5",
     "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-terminal": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-terminal-bash": "0.2.2-rc.5",
     "@deepseek-ai/dsh-timeout": "0.2.2-rc.5",
     "@deepseek-ai/dsh-token-meter": "0.2.2-rc.5",
     "@deepseek-ai/dsh-tool-ask-user": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-tool-bash": "0.2.2-rc.5",
     "@deepseek-ai/dsh-tool-executor-native": "0.2.2-rc.5",
     "@deepseek-ai/dsh-tool-fs": "0.2.2-rc.5",
     "@deepseek-ai/dsh-tool-fs-search": "0.2.2-rc.5",

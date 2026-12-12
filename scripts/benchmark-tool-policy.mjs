@@ -17,7 +17,7 @@ import * as PwshTool from '@deepseek-ai/dsh-tool-pwsh'
 import * as TodoTool from '@deepseek-ai/dsh-tool-todo'
 import { getEncoding } from 'js-tiktoken'
 import ToolPolicy from '../lib/types/entries/tool-policy.js'
-import { registerCodexExecAndPlan } from '../lib/types/entries/index.js'
+import { registerCodexPlanAndPatch } from '../lib/types/entries/index.js'
 import { rewriteCodexResponsesBody } from '../lib/types/responses/wire-rewrite.js'
 
 const samples = Number(process.env.BENCH_SAMPLES ?? 1200)
@@ -91,8 +91,8 @@ try {
   assert(tools.get('todo_write', presetKey))
 
   await root.plugin(ToolPolicy, { rules: [
-    { preset: 'balanced', replaceShell: true, replacePlan: true },
-    { preset: 'minimal', allow: ['pwsh', 'todo_write', 'apply_patch', probeName], replaceShell: true, replacePlan: true },
+    { preset: 'balanced', replacePlan: true },
+    { preset: 'minimal', allow: ['pwsh', 'todo_write', 'apply_patch', probeName], replacePlan: true },
   ] })
 
   async function newAgent(id) {
@@ -111,7 +111,7 @@ try {
   for (const id of identities) {
     const handle = await newAgent(id)
     const { agent } = handle
-    if (id === 'stacked') registerCodexExecAndPlan(agent.ctx)
+    if (id === 'stacked') registerCodexPlanAndPatch(agent.ctx)
     if (id === 'shadow') agent.ctx.get('tools').register({ ...probe, execute: async () => ({ ok: true }) })
     const signal = new AbortController().signal
     const admission = await tools.resolve({ agent, modelSelection: agent.options, signal })
@@ -120,9 +120,9 @@ try {
     const profile = { id, label: labels[id], handle, agent, signal, admission, schemas, assembled, timings: {} }
     if (id === 'balanced') {
       for (const [name, definition] of originalFiles) assert.equal(tools.get(name, agent), definition, `file tool changed: ${name}`)
-      assert.equal(tools.executable('pwsh', agent, admission), undefined)
+      assert(tools.executable('pwsh', agent, admission))
       assert.equal(tools.executable('todo_write', agent, admission), undefined)
-      assert(schemas.some(tool => tool.name === 'exec_command'))
+      assert(schemas.some(tool => tool.name === 'pwsh'))
       assert(schemas.some(tool => tool.name === 'update_plan'))
     }
     profiles.push(profile)

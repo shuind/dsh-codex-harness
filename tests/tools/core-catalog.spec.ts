@@ -99,18 +99,14 @@ describe('Codex tool catalog and model enrichment', () => {
     expect(JSON.stringify(updates[0])).not.toContain('"id":"gpt-5.4"')
   })
 
-  it('registers only the four Codex core tools with exact descriptions', () => {
+  it('registers only the two Codex core tools with exact descriptions', () => {
     const { definitions, promptSections } = mount()
     expect(definitions.map(definition => definition.name)).toEqual([
-      'exec_command',
-      'write_stdin',
       'apply_patch',
       'update_plan',
     ])
     expect(promptSections).toEqual(['codex:base'])
     expect(definitions.map(definition => definition.description)).toEqual([
-      'Runs a command in the host-configured shell. By default it uses pipes: a running session can be polled for output but does not accept stdin. Set tty=true before starting a command that needs interactive input; background jobs use pipes.',
-      'Polls output from an existing unified exec session. Non-empty chars can be sent to a session created with tty=true; pipe-backed sessions accept empty chars for polling or "\\u0003" to interrupt.',
       'Edits files using Codex patch syntax with Begin/End Patch markers and file update directives. In hunk lines, the first character is the operation marker; repeat a source-leading marker when the source line itself starts with one.',
       'Updates the task plan.\nProvide an optional explanation and a list of plan items, each with a step and status.\nAt most one step can be in_progress at a time.',
     ])
@@ -123,8 +119,6 @@ describe('Codex tool catalog and model enrichment', () => {
 
     const codex = mount(undefined, { globalEnhancements: false, codexCore: true })
     expect(codex.definitions.map(tool => tool.name)).toEqual([
-      'exec_command',
-      'write_stdin',
       'apply_patch',
       'update_plan',
     ])
@@ -134,7 +128,6 @@ describe('Codex tool catalog and model enrichment', () => {
   it('rejects stale calls after a Codex tool capability is disabled', async () => {
     const settingsValue = {
       ...CODEX_SETTINGS_ENTRY,
-      terminalToolsEnabled: false,
       patchToolEnabled: false,
       planToolEnabled: false,
     }
@@ -148,9 +141,6 @@ describe('Codex tool catalog and model enrichment', () => {
       concludeTurn: () => {},
     } as unknown as ToolRunContext
 
-    await expect(definitions.find(tool => tool.name === 'exec_command')!.execute({
-      cmd: 'echo no',
-    }, execution)).rejects.toThrow('disabled in Codex Harness plugin settings')
     await expect(definitions.find(tool => tool.name === 'apply_patch')!.execute({
       input: '*** Begin Patch\n*** End Patch',
     }, execution)).rejects.toThrow('disabled in Codex Harness plugin settings')
@@ -161,49 +151,13 @@ describe('Codex tool catalog and model enrichment', () => {
 
   it('keeps Codex parameter names and result schemas model-visible', () => {
     const { definitions } = mount()
-    const exec = definitions.find(definition => definition.name === 'exec_command')
     const patch = definitions.find(definition => definition.name === 'apply_patch')
-    expect(exec?.parameters).toEqual({
-      type: 'object',
-      properties: {
-        cmd: { type: 'string', description: 'Shell command to execute.' },
-        workdir: { type: 'string', description: 'Working directory for the command. Defaults to the turn cwd.' },
-        tty: { type: 'boolean', description: 'True allocates a PTY for the command; false or omitted uses plain pipes.' },
-        run_in_background: { type: 'boolean', description: 'Run as a DSH background job and return its job id immediately; collect output with job_output and stop it with job_kill. Only supported for pipe-backed commands.' },
-        yield_time_ms: { type: 'number', description: 'Wait before yielding output. Defaults to 10000 ms; effective range is 250-30000 ms.' },
-        max_output_tokens: { type: 'number', description: 'Output token budget. Defaults to 10000 tokens; larger requests may be capped by policy.' },
-      },
-      required: ['cmd'],
-    })
-    expect(exec?.output.schema).toEqual({
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        chunk_id: { type: 'string' },
-        wall_time_seconds: { type: 'number' },
-        exit_code: { type: 'number' },
-        session_id: { type: 'number' },
-        job_id: { type: 'string' },
-        original_token_count: { type: 'number' },
-        output: { type: 'string' },
-      },
-      required: ['wall_time_seconds', 'output'],
-    })
     expect(patch?.parameters).toEqual({
       type: 'object',
       properties: {
         input: { type: 'string', description: 'The complete patch text.' },
       },
       required: ['input'],
-    })
-    const stdin = definitions.find(definition => definition.name === 'write_stdin')
-    expect(stdin?.parameters).toMatchObject({
-      properties: {
-        session_id: {
-          type: 'number',
-          description: 'Identifier of the running unified exec session.',
-        },
-      },
     })
     const plan = definitions.find(definition => definition.name === 'update_plan')
     expect(plan?.parameters).toEqual({
@@ -235,35 +189,6 @@ describe('Codex tool catalog and model enrichment', () => {
     expect(patch.output.render({}, { files: [{ path: 'a.ts', operation: 'updated' }] } as never))
       .toEqual([{ type: 'text', text: 'Success. Updated the following files:\nM a.ts\n' }])
     expect(plan.output.render({}, {} as never)).toEqual([{ type: 'text', text: 'Plan updated' }])
-  })
-
-  it('renders both unified exec results in Codex response text format', () => {
-    const { definitions } = mount()
-    const exec = definitions.find(definition => definition.name === 'exec_command')!
-    const stdin = definitions.find(definition => definition.name === 'write_stdin')!
-    const value = {
-      chunk_id: 'abc123',
-      wall_time_seconds: 1.25,
-      exit_code: 0,
-      output: 'done\n',
-    }
-    const expected = 'Chunk ID: abc123\nWall time: 1.2500 seconds\nProcess exited with code 0\nOutput:\ndone\n'
-    expect(exec.output.render({}, value as never)).toEqual([{ type: 'text', text: expected }])
-    expect(stdin.output.render({}, value as never)).toEqual([{ type: 'text', text: expected }])
-  })
-
-  it('renders a background job id in the unified exec result', () => {
-    const { definitions } = mount()
-    const exec = definitions.find(definition => definition.name === 'exec_command')!
-    const value = {
-      wall_time_seconds: 0.01,
-      job_id: 'bash-1',
-      output: 'Started background job bash-1.',
-    }
-    expect(exec.output.render({}, value as never)).toEqual([{
-      type: 'text',
-      text: 'Wall time: 0.0100 seconds\nBackground job ID: bash-1\nOutput:\nStarted background job bash-1.',
-    }])
   })
 
   it('writes update_plan state to the session event stream', async () => {

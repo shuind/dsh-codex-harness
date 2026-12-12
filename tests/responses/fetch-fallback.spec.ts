@@ -197,6 +197,36 @@ describe('Codex Responses fetch fallback and capability cache', () => {
     }
   })
 
+  it('keeps all patch history generic on a malformed call and preserves the original fallback request', async () => {
+    const originalFetch = globalThis.fetch
+    const sent: Array<{ text: string; redirect: RequestRedirect }> = []
+    globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init)
+      sent.push({ text: await request.text(), redirect: request.redirect })
+      return sent.length === 1 ? new Response('unsupported web_search', { status: 400 }) : Response.json({ ok: true })
+    }
+    const dispose = installHostedWebSearch()
+    try {
+      const patch = { type: 'function', name: 'apply_patch' }
+      const input = [
+        { type: 'function_call', name: 'apply_patch', call_id: 'a', arguments: '{"input":"patch"}' },
+        { type: 'function_call_output', call_id: 'a', output: 'ok' },
+        { type: 'function_call', name: 'apply_patch', call_id: 'b', arguments: '{broken' },
+      ]
+      const body = JSON.stringify({ model: 'gpt-6.2-sol', input, tools: [patch, { type: 'function', name: 'web_search' }] }, null, 2)
+      await collectChunks(hostedWebSearchStream(async function* () {
+        await fetch(new Request('https://relay.example/v1/responses', { method: 'POST', redirect: 'error', body }))
+      }))
+      expect(sent).toHaveLength(2)
+      expect(sent[0]!.redirect).toBe('error')
+      expect(JSON.parse(sent[0]!.text)).toMatchObject({ input, tools: [patch, { type: 'web_search' }] })
+      expect(sent[1]).toEqual({ text: body, redirect: 'error' })
+    } finally {
+      dispose()
+      globalThis.fetch = originalFetch
+    }
+  })
+
   it('caches per-capability rejections by endpoint and model and drops only the failed hosted tool', async () => {
     const originalFetch = globalThis.fetch
     const seenTools: unknown[][] = []

@@ -2,7 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-ptc-runtime'
 import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
-import type {} from '@deepseek-ai/dsh-system-prompt'
+import type { AssembledSection } from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-tools'
 import {
   CodexHybridExecutor,
@@ -30,12 +30,56 @@ export type { PtcDispatchEventData, PtcDispatchLog, PtcDispatchStartEventData }
 export const name = 'codex-hybrid-executor'
 export const inject = ['tools', 'systemPrompt', 'ptcRuntime']
 
+// Redirect only the stock native DSH guidance. Other providers, custom text,
+// suppressed sections and deferred tools retain their own presentation policy.
+function hybridSection(section: AssembledSection, sdk: Set<string>, inspect: boolean): AssembledSection {
+  const replace = (text: string) => ({ ...section, text })
+  switch (section.name) {
+    case 'tool:read':
+      if (section.text !== 'Use the read tool — not shell commands like cat, sed, head, or tail — to inspect text files. Use offset and limit to read a line range or continue a large file.') break
+      return replace(sdk.has('read') ? `Read files via ${inspect ? '`inspect` (files) or ' : ''}SDK \`tools.read\` (offset, limit), not shell commands.` : '')
+    case 'tool:grep':
+      if (!/^Use the grep tool — not shell grep or rg — to search file contents\.( Use read on a matched file when you need surrounding context\.)?$/.test(section.text)) break
+      return replace(sdk.has('grep') ? `Search via ${inspect ? '`inspect` (search) or ' : ''}SDK \`tools.grep\`, not shell grep/rg.` : '')
+    case 'tool:glob':
+      if (section.text !== 'Use the glob tool — not shell find — to discover files by path pattern.') break
+      return replace(sdk.has('glob') ? 'Discover files with SDK `tools.glob`, not shell find.' : '')
+    case 'tool:write':
+      if (section.text !== 'Read an existing file before overwriting it with write.') break
+      return replace(sdk.has('write') ? 'Read existing files before overwriting via SDK `tools.write`.' : '')
+    case 'tool:jobs': {
+      if (section.text !== 'Track every background job id you start. You are notified in-session when a job finishes — do not busy-poll or sleep on one; keep working on independent steps and do not duplicate a running job\'s work. Before giving a final answer, collect every still-relevant job with job_output (set wait: true only when you are genuinely blocked on it), and job_kill jobs that stopped mattering.') break
+      return replace([
+        'Track job IDs. Completion wakes this session; keep working independently. Never busy-poll, sleep or duplicate work.',
+        sdk.has('job_output') && 'Before finishing, collect relevant results in `run_code` via `await tools.job_output({job_id})`. Use wait:true only if blocked; timeout leaves the job running.',
+        sdk.has('job_kill') && 'Cancel obsolete jobs with SDK `tools.job_kill`.',
+      ].filter(Boolean).join(' '))
+    }
+  }
+  return section
+}
+
 /** Mount `CodexHybridExecutor` and publish default hidden/deferred tools for the owning scope. */
 export function apply(ctx: Context, config: Partial<Config> = {}): void {
   const resolved = Config(config)
   const executor = new CodexHybridExecutor(ctx, resolved)
+  if (resolved.enableInspect) ctx.tools.register(executor.inspectTool())
   ctx.tools.setExecutor(executor)
   const hiddenSet = new Set(resolved.hiddenTools.map(item => item.trim()).filter(Boolean))
+  if (resolved.compactSdk) {
+    ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
+      const assembled = await next()
+      const active = (name: string) => !hiddenSet.has(name) && ctx.tools.get(name, context.scope, context.toolSet) !== undefined
+      const sdk = new Set(['read', 'write', 'glob', 'grep', 'job_output', 'job_kill']
+        .filter(name => !executor.isDirectTool(name) && active(name)))
+      const inspect = resolved.enableInspect && active('inspect')
+      const sections = assembled.sections.map(section => {
+        if (!section.name.startsWith('tool:') || executor.isDirectTool(section.name.slice(5))) return section
+        return hybridSection(section, sdk, inspect)
+      })
+      return { ...assembled, sections }
+    })
+  }
   const deferredSet = new Set(resolved.deferredTools.map(item => item.trim()).filter(Boolean))
   if (hiddenSet.size > 0) {
     ctx.effect(() => registerHybridDefaultHiddenTools(ctx, hiddenSet), 'codex-hybrid: default hidden tools')

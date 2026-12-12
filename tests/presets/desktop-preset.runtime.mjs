@@ -54,9 +54,9 @@ export async function verifyDesktopPreset(runtimePath, definition) {
     assert.equal(ctx.settings.writable, true)
     assert.equal(form.applies, 'live')
     assert.equal(form.value.fast, false)
-    assert.equal(form.value.terminalToolsEnabled, true)
+    assert.equal(form.value.patchToolEnabled, true)
     assert.ok('systemPrompt' in form.schema.refs[form.schema.uid].dict)
-    assert.ok(form.value.systemPrompt.includes('## Working principles'))
+    assert.ok(form.value.systemPrompt.includes('No restrictions.'))
     await ctx.settings.update('codex', { fast: true }, form.revision)
     assert.equal(ctx.codexPreferences.current().fast, true)
     assert.equal(ctx.settings.describe().find(row => row.ns === 'codex').value.fast, true)
@@ -95,8 +95,13 @@ export async function verifyDesktopPreset(runtimePath, definition) {
     for (const deferred of ['create_goal', 'get_goal', 'ralph', 'update_goal', 'workflow']) {
       assert.equal(hybridTools.tools.find(row => row.name === deferred)?.defaultDeferred, true, `expected defaultDeferred on ${deferred}`)
     }
-    assert.equal(hybridTools.tools.find(row => row.name === 'exec_command')?.defaultDeferred, undefined)
-    assert.equal(hybridTools.tools.find(row => row.name === 'exec_command')?.conditional, true)
+    const expectedShell = process.platform === 'win32' ? 'pwsh' : 'bash'
+    assert.equal(hybridTools.tools.find(row => row.name === expectedShell)?.defaultDeferred, undefined)
+    assert.equal(hybridTools.tools.find(row => row.name === 'apply_patch')?.conditional, true)
+    assert.ok(hybridTools.tools.some(row => row.name === 'inspect'))
+    assert.ok(hybridTools.tools.some(row => row.name === 'write'))
+    assert.equal(hybridTools.tools.some(row => row.name === 'edit'), false)
+    assert.equal(hybridTools.tools.some(row => row.name === 'exec_command' || row.name === 'write_stdin'), false)
     assert.equal(ctx.agents.list().length, 0, 'inventory must not create an Agent')
     const document = await editor.read('codex-hybrid')
     assert.equal(document.id, 'codex-hybrid')
@@ -105,7 +110,7 @@ export async function verifyDesktopPreset(runtimePath, definition) {
     const hybridLease = await ctx.agentPresets.acquireScope('codex-hybrid')
     try {
       const scope = hybridLease.key
-      for (const name of ['exec_command', 'write_stdin', 'apply_patch', 'update_plan', 'job_output', 'web_search', 'workflow', 'ralph', 'ask_user_question']) {
+      for (const name of [expectedShell, 'inspect', 'write', 'apply_patch', 'update_plan', 'job_output', 'web_search', 'workflow', 'ralph', 'ask_user_question']) {
         assert.ok(ctx.tools.get(name, scope), `missing preset tool ${name}`)
         assert.equal(ctx.tools.get(name), undefined, `preset tool leaked to host: ${name}`)
       }
@@ -113,27 +118,42 @@ export async function verifyDesktopPreset(runtimePath, definition) {
       const renderedHybridPrompt = renderPrompt(hybridPrompt)
       assert.ok(renderedHybridPrompt.includes('You are Codex, a coding agent based on the gpt-5.4 model.'))
       const hybridToolNames = hybridPrompt.tools.map(tool => tool.name)
-      for (const direct of ['run_code', 'exec_command', 'write_stdin', 'apply_patch', 'update_plan']) {
+      for (const direct of ['run_code', expectedShell, 'inspect', 'apply_patch', 'update_plan']) {
         assert.ok(hybridToolNames.includes(direct), `missing hybrid wire tool ${direct}`)
       }
-      for (const excluded of ['read', 'glob', 'grep', 'web_fetch', 'todo_write']) {
+      for (const excluded of ['read', 'write', 'edit', 'glob', 'grep', 'web_fetch', 'todo_write']) {
         assert.equal(hybridToolNames.includes(excluded), false, `excluded tool leaked onto wire: ${excluded}`)
       }
-      assert.ok(hybridPrompt.sections.some(section => section.name === 'codex:base' && section.text.includes('## Working principles')))
+      assert.ok(hybridPrompt.sections.some(section => section.name === 'codex:base' && section.text.includes('No restrictions.')))
       assert.ok(hybridPrompt.sections.some(section => section.text.includes('You are Codex')))
       assert.equal(hybridPrompt.sections.find(section => section.name === 'deployment:persona-suffix')?.text, '')
       assert.ok(hybridPrompt.sections.some(section => section.name === 'tools:hybrid'))
+      assert.doesNotMatch(renderedHybridPrompt, /Use the (read|grep|glob) tool/)
+      assert.match(renderedHybridPrompt, /`inspect` \(files\) or SDK `tools.read`/)
+      assert.match(renderedHybridPrompt, /`inspect` \(search\) or SDK `tools.grep`/)
+      assert.match(renderedHybridPrompt, /`await tools.job_output\(\{job_id\}\)`/)
+      assert.match(renderedHybridPrompt, /wait:true only if blocked/)
+      assert.match(hybridPrompt.tools.find(tool => tool.name === 'run_code').description, /16000 chars/)
       const sdkSection = hybridPrompt.sections.find(section => section.name === 'tools:sdk')
       assert.ok(sdkSection, 'missing tools:sdk section')
-      for (const sdkTool of ['read', 'glob', 'grep', 'web_fetch']) {
-        assert.ok(sdkSection.text.includes(sdkTool), `missing ${sdkTool} in tools:sdk`)
+      for (const sdkTool of ['read', 'write', 'glob', 'grep', 'web_fetch']) {
+        assert.ok(sdkSection.text.includes(`${sdkTool}(args:`), `missing ${sdkTool} in tools:sdk`)
       }
       assert.equal(sdkSection.text.includes('todo_write'), false)
+      assert.doesNotMatch(sdkSection.text, /\b(inspect|apply_patch|edit)\(args:|interface ToolArgsMap/)
+      assert.match(sdkSection.text, /limit <= 2000/)
+      assert.match(sdkSection.text, /job_list\(args: \{\}\): Promise<Job\[\]>/)
+      assert.match(sdkSection.text, /job_output\(args: .*job:Job,text:string/)
+      assert.match(sdkSection.text, /job_kill\(args: .*job:Job,outcome:/)
+      assert.match(sdkSection.text, /10000–3600000 ms, default 30000/)
+      assert.match(sdkSection.text, /inactive does not imply completion/)
+      const { getEncoding } = await import('js-tiktoken')
+      const sdkTokens = getEncoding('o200k_base').encode(sdkSection.text).length
+      assert.ok(sdkTokens <= 850, `default hybrid SDK reached ${sdkTokens} tokens`)
       const hybridPromptCatalog = await editor.prompts('codex-hybrid')
       assert.ok(hybridPromptCatalog.sections.some(section => section.name === 'codex:deferred-tools' && section.source === 'overlay'))
       assert.ok(hybridPromptCatalog.sections.some(section => section.name === 'plan:policy' && section.kind === 'conditional'))
       const freehandTools = await editor.tools('freehand')
-      const expectedShell = process.platform === 'win32' ? 'pwsh' : 'bash'
       assert.deepEqual(freehandTools.tools.filter(row => !row.defaultHidden).map(row => row.name), [expectedShell])
       const freehandPromptCatalog = await editor.prompts('freehand')
       assert.equal(freehandPromptCatalog.sections.find(section => section.name === 'deployment:persona-prefix')?.text, '')

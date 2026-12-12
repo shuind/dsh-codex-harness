@@ -12,7 +12,6 @@ import { codexToolMetadata } from './tool-capabilities.ts'
 
 export interface ComputedOverlayToolPlan {
   readonly mask: { readonly allow?: string[]; readonly deny?: string[] }
-  readonly shells: readonly string[]
   readonly plan: boolean
   readonly patches: readonly string[]
   readonly sources: readonly string[]
@@ -83,10 +82,10 @@ export function computeOverlayToolPlan(
   // Preserve an old replacement whose shared Codex capability was off: its
   // source stays hidden, but no unavailable adapter is installed. Explicit
   // per-source replacements bypass that compatibility baseline as one plan.
-  for (const name of ['bash', 'pwsh', 'todo_write', 'edit', 'write']) {
+  for (const name of ['todo_write', 'edit', 'write']) {
     const oldAction = legacyToolAction(rule, name)
     if (tools.get(name, scope) !== undefined
-      && (oldAction === 'codex-exec' || oldAction === 'codex-plan' || oldAction === 'codex-patch')
+      && (oldAction === 'codex-plan' || oldAction === 'codex-patch')
       && actionFor(name) === 'hide') {
       deny.add(name)
       hasDeny = true
@@ -98,13 +97,11 @@ export function computeOverlayToolPlan(
     ...(!hasDeny ? {} : { deny: [...deny] }),
   }
   const permitted = (tool: string): boolean => (allow === undefined || allow.has(tool)) && !deny.has(tool)
-  const shells = ['bash', 'pwsh'].filter(tool => actionFor(tool) === 'codex-exec'
-    && permitted(tool) && tools.get(tool, scope) !== undefined)
   const plan = actionFor('todo_write') === 'codex-plan'
     && permitted('todo_write') && tools.get('todo_write', scope) !== undefined
   const patches = ['edit', 'write'].filter(tool => actionFor(tool) === 'codex-patch'
     && permitted(tool) && tools.get(tool, scope) !== undefined)
-  const sources = [...shells, ...(plan ? ['todo_write'] : []), ...patches]
+  const sources = [...(plan ? ['todo_write'] : []), ...patches]
   const deferredDefinitions: ToolDefinition[] = tools.definitions(upstream).filter(definition =>
     definition.name !== ACTIVATE_TOOLS_NAME
     && actionFor(definition.name) === 'defer'
@@ -112,9 +109,8 @@ export function computeOverlayToolPlan(
     && !sources.includes(definition.name)
     && tools.get(definition.name, scope) !== undefined)
   const guidance = [
-    ...(shells.length === 0 ? [] : [`For this Agent, ${shells.join('/')} is replaced by exec_command and write_stdin. Follow their current schemas; command status uses exit_code (rendered as Process exited with code N), not the old shell status markers.`]),
     ...(plan ? ['For this Agent, todo_write is replaced by update_plan. Follow its current schema; at most one plan item may be in_progress.'] : []),
     ...(patches.length === 0 ? [] : [`For this Agent, ${patches.join('/')} is replaced by apply_patch. Edit or create files with Codex Begin/End Patch hunks instead of calling ${patches.join('/')}.`]),
   ].join('\n')
-  return { mask, shells, plan, patches, sources, deferredDefinitions, guidance }
+  return { mask, plan, patches, sources, deferredDefinitions, guidance }
 }

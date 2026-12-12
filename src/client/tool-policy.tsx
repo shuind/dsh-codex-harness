@@ -78,7 +78,6 @@ export function saveToolPolicy(form: ToolPolicyForm, rules: readonly ToolPolicyR
     const row: Record<string, string | boolean | string[] | Array<{ name: string; action: string }> | Array<{ name: string; text: string }>> = { preset: rule.preset }
     if (rule.allow !== undefined) row.allow = [...rule.allow]
     if (rule.deny !== undefined) row.deny = [...rule.deny]
-    if (rule.replaceShell !== undefined) row.replaceShell = rule.replaceShell
     if (rule.replacePlan !== undefined) row.replacePlan = rule.replacePlan
     if (rule.replacePatch !== undefined) row.replacePatch = rule.replacePatch
     if (rule.tools !== undefined) row.tools = rule.tools.map(tool => ({ ...tool }))
@@ -229,7 +228,7 @@ export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gp
     setDrafts(previous => editPresetDraft(previous, selectedId, { revision: latest.revision, rules: latest.value?.rules ?? [] }, change))
   }
   const editRule = (change: (value: ToolPolicyRule) => ToolPolicyRule): void => stage(previous => {
-    const base = previous[0] ?? { preset: selectedId, replaceShell: false, replacePlan: false }
+    const base = previous[0] ?? { preset: selectedId, replacePlan: false }
     const next = change(base)
     const neutralNew = presetRules(currentDraft?.baseline ?? acceptedRules, selectedId).length === 0
       && !next.tools?.length
@@ -237,14 +236,13 @@ export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gp
       && !next.disabledPromptSections?.length
       && next.allow === undefined
       && !next.deny?.length
-      && next.replaceShell === false
       && next.replacePlan === false
       && !next.replacePatch
     if (neutralNew) return []
     return previous.length === 0 ? [next] : previous.map((value, position) => position === 0 ? next : value)
   })
   const chooseAction = (tool: PresetToolEntry, action: string): void => {
-    if (duplicate || !selectedId || (action !== 'keep' && action !== 'hide' && action !== 'defer' && action !== 'codex-exec' && action !== 'codex-plan' && action !== 'codex-patch')) return
+    if (duplicate || !selectedId || (action !== 'keep' && action !== 'hide' && action !== 'defer' && action !== 'codex-plan' && action !== 'codex-patch')) return
     if (action === 'defer' && deferUnavailableReason(tool) !== undefined) return
     if (action !== 'keep' && action !== 'hide' && action !== 'defer' && !tool.replacements.some(replacement => replacement.action === action && replacement.available)) return
     const context = contextFor(tool)

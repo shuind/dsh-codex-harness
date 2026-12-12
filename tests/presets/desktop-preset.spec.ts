@@ -32,17 +32,18 @@ describe('Desktop Codex hybrid preset', () => {
     expect(rows.find(row => row.id === 'persona')?.config).toMatchObject({
       prefix: expect.stringContaining('You are Codex'), includeRuntimeContext: true,
     })
-    expect(rows.find(row => row.id === 'terminal-bash')?.disabled)
+    expect(rows.find(row => row.id === 'tool-bash')?.disabled)
       .toEqual({ __jsExpr: "process.platform === 'win32'" })
-    expect(rows.find(row => row.id === 'terminal-pwsh')?.disabled)
+    expect(rows.find(row => row.id === 'tool-pwsh')?.disabled)
       .toEqual({ __jsExpr: "process.platform !== 'win32'" })
-    expect(rows.find(row => row.id === 'terminal-pwsh')?.config)
-      .toMatchObject({ shellDialect: 'pwsh', timeoutMs: 300_000 })
+    expect(rows.find(row => row.id === 'tool-pwsh')?.config)
+      .toEqual({ enableRunInBackground: true, promoteOnTimeout: true })
     expect(rows.find(row => row.id === 'tool-fs')?.config)
-      .toEqual({ read: true, readImage: true, write: false, edit: false, applyPatch: false })
+      .toEqual({ read: true, readImage: true, write: true, edit: false, applyPatch: false })
     expect(rows.some(row => row.id === 'tool-fs-search')).toBe(true)
     expect(rows.find(row => row.id === 'codex-web-search')?.config).toEqual({ search: true, fetch: true })
     expect(rows.find(row => row.name === '@shuind/dsh-codex-harness/hybrid-executor')?.config).toEqual({
+      enableInspect: true, compactSdk: true, maxRunCodeOutputChars: 16000,
       hiddenTools: ['todo_write'],
       deferredTools: ['create_goal', 'get_goal', 'ralph', 'subagent_fork', 'update_goal', 'workflow'],
     })
@@ -57,7 +58,7 @@ describe('Desktop Codex hybrid preset', () => {
     expect(rows.find(row => row.id === 'plan-mode')?.config)
       .toMatchObject({ section: expect.stringContaining('Make exit_plan_mode the only and final tool call') })
     expect(rows.map(row => row.id)).toEqual(expect.arrayContaining([
-      'codex-jobs', 'codex-web-search', 'tool-fs', 'hybrid-executor', 'terminal-pwsh',
+      'codex-jobs', 'codex-web-search', 'tool-fs', 'hybrid-executor', 'tool-bash', 'tool-pwsh',
       'compaction-basic', 'command-compact', 'tool-skill', 'tool-goal', 'tool-subagent',
       'tool-subagent-fork', 'tool-subagent-control', 'tool-workflow', 'tool-ralph', 'tool-ask-user', 'tool-todo',
     ]))

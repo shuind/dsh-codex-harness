@@ -43,7 +43,7 @@ async function registryFixture() {
   const module = new URL('../fixtures/preset-catalog-tools.mjs', import.meta.url).href
   const registry = ctx.get('agentPresets')!
   const first = await registry.register({ id: 'first', plugins: [{ name: module, config: { names: ['pwsh', 'todo_write', 'read', 'edit'], conditional: ['todo_write'] } }] })
-  const second = await registry.register({ id: 'second', plugins: [{ name: module, config: { names: ['bash', 'exec_command', 'other'] } }] })
+  const second = await registry.register({ id: 'second', plugins: [{ name: module, config: { names: ['todo_write', 'update_plan', 'other'] } }] })
   return { ctx, registry, first, second, condition, module }
 }
 
@@ -56,17 +56,15 @@ describe('read-only preset tool inventory', () => {
     const second = await readPresetToolCatalog(h.ctx, 'second')
     expect(first.preset).toBe('first')
     expect(first.tools.map(row => row.name)).toEqual(['edit', 'pwsh', 'read', 'todo_write'])
-    expect(second.tools.map(row => row.name)).toEqual(['bash', 'exec_command', 'other'])
-    expect(first.tools.find(row => row.name === 'pwsh')?.replacements).toEqual([
-      { action: 'codex-exec', tools: ['exec_command', 'write_stdin'], available: true },
-    ])
+    expect(second.tools.map(row => row.name)).toEqual(['other', 'todo_write', 'update_plan'])
+    expect(first.tools.find(row => row.name === 'pwsh')?.replacements).toEqual([])
     expect(first.tools.find(row => row.name === 'edit')?.replacements).toEqual([
       { action: 'codex-patch', tools: ['apply_patch'], available: true },
     ])
     expect(first.tools.find(row => row.name === 'todo_write')).toMatchObject({ conditional: true,
       replacements: [{ action: 'codex-plan', tools: ['update_plan'], available: false, reason: 'conditional' }] })
-    expect(second.tools.find(row => row.name === 'bash')?.replacements).toEqual([
-      { action: 'codex-exec', tools: ['exec_command', 'write_stdin'], available: false, reason: 'target-exists' },
+    expect(second.tools.find(row => row.name === 'todo_write')?.replacements).toEqual([
+      { action: 'codex-plan', tools: ['update_plan'], available: false, reason: 'target-exists' },
     ])
     expect(first.tools.find(row => row.name === 'read')?.description).toHaveLength(300)
     expect(first.tools.find(row => row.name === 'read')?.replacements).toEqual([])

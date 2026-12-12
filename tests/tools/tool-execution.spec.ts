@@ -6,7 +6,7 @@ import type { ToolCallBlock } from '@deepseek-ai/dsh-llm'
 import { FsError } from '@deepseek-ai/dsh-fs'
 import { sandboxDenialMarker } from '@deepseek-ai/dsh-sandbox'
 import * as PiAiPlugin from '@deepseek-ai/dsh-llm-pi-ai'
-import { call, ControlledShell, createToolHarness, rawCall } from '../fixtures/tool-execution-fixture.ts'
+import { call, createToolHarness, rawCall } from '../fixtures/tool-execution-fixture.ts'
 
 type Harness = Awaited<ReturnType<typeof createToolHarness>>
 const harnesses: Harness[] = []
@@ -89,8 +89,6 @@ describe('real Context + ToolsService + native executor', () => {
     expect(missing.results[0]!.result.isError).toBe(true)
     expect(resultText(missing.results[0]!.result)).toContain('apply_patch: file not found:')
     const invalid = await h.dispatch([
-      call('exec_command', { cmd: 123 }),
-      call('write_stdin', { session_id: 'invalid' }),
       call('apply_patch', { input: 123 }),
       call('update_plan', { plan: [{ step: 'Work', status: 'wrong' }] }),
     ])
@@ -98,7 +96,7 @@ describe('real Context + ToolsService + native executor', () => {
       expect(outcome.result).toMatchObject({ isError: true, error: { info: { code: 'INVALID_ARGS' } } })
     }
     const logged = h.session.snapshotEvents().filter(event => event.type === 'tool/result')
-    expect(logged).toHaveLength(5)
+    expect(logged).toHaveLength(3)
     expect(logged.every(event => event.data.message.isError === true)).toBe(true)
     expect(logged.slice(1).every(event => event.data.error?.code === 'INVALID_ARGS')).toBe(true)
     await expect(stat(join(h.root, 'missing.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
@@ -121,40 +119,6 @@ describe('real Context + ToolsService + native executor', () => {
     expect(h.session.snapshotEvents().findLast(event => event.type === 'todo/write')?.data).toEqual({ todos: [
       { content: 'Review', status: 'completed' }, { content: 'Verify', status: 'in_progress' },
     ] })
-  })
-
-  it('dispatches exec_command then write_stdin against a deterministic ShellExecutor (no OS process)', async () => {
-    const h = await harness()
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const pending = h.dispatch([call('exec_command', { cmd: 'running', yield_time_ms: 0 })])
-    await vi.advanceTimersByTimeAsync(30_000)
-    const started = await pending
-    expect(started.results[0]!.result).toMatchObject({ isError: false, value: { session_id: 1 } })
-    const provider = h.ctx.shell as ControlledShell
-    provider.processes[0]!.complete()
-    const polled = await h.dispatch([call('write_stdin', { session_id: 1, chars: '' })])
-    expect(polled.results[0]!.result).toMatchObject({ isError: false, value: { exit_code: 0, output: 'finished\n' } })
-    const retired = await h.dispatch([call('write_stdin', { session_id: 1 })])
-    expect(retired.results[0]!.result.isError).toBe(true)
-    expect(resultText(retired.results[0]!.result)).toContain('unknown unified exec session 1')
-  })
-
-  it('distinguishes shell infrastructure failure from an ordinary nonzero exit', async () => {
-    const h = await harness()
-    const failed = await h.dispatch([call('exec_command', { cmd: 'infrastructure-failure' })])
-    expect(failed.results[0]!.result).toMatchObject({ isError: true, error: {
-      message: 'deterministic shell preparation failed', info: { code: 'TEST_SPAWN_FAILED' },
-    } })
-    const nonzero = await h.dispatch([call('exec_command', { cmd: 'nonzero-exit' })])
-    expect(nonzero.results[0]!.result).toMatchObject({ isError: false, value: { exit_code: 7 } })
-  })
-
-  it('does not advertise legacy shell/login controls on exec_command', async () => {
-    const h = await harness()
-    const definition = h.ctx.tools.get('exec_command')!
-    expect(definition.parameters.properties).not.toHaveProperty('shell')
-    expect(definition.parameters.properties).not.toHaveProperty('login')
-    expect(definition.description).toContain('host-configured shell')
   })
 
   it('includes cwd hint on missing relative apply_patch paths and appends sandbox denial marker on FS_SANDBOX_DENIED', async () => {

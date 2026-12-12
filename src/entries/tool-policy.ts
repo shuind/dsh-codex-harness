@@ -87,7 +87,7 @@ export function apply(ctx: Context, config: ToolPolicyConfigSource = {}): void {
       ? undefined
       : snapshot?.rules.get(preset)
         ?? (hasPresetDefaults
-          ? { preset, replaceShell: false, replacePlan: false, replacePatch: false }
+          ? { preset, replacePlan: false, replacePatch: false }
           : undefined)
     if (rule === undefined || snapshot === undefined) return
     const prepared = snapshot.promptPlans.get(rule.preset)

@@ -286,8 +286,9 @@ for (const { name, runtime, policyServed } of bundleFixtures) {
         expect(body.args.id).toBe('sdk-preset-id')
         return { ok: true, value: { preset: body.args.id, registeredOnly: true, tools: [
           { name: 'read', description: 'Read file', conditional: false, replacements: [] },
-          { name: 'pwsh', description: 'Execute PowerShell', conditional: false,
-            replacements: [{ action: 'codex-exec', tools: ['exec_command', 'write_stdin'], available: true }] },
+          { name: 'pwsh', description: 'Execute PowerShell', conditional: false, replacements: [] },
+          { name: 'todo_write', description: 'Write plan', conditional: false,
+            replacements: [{ action: 'codex-plan', tools: ['update_plan'], available: true }] },
           { name: 'codex_connect_image_generate', description: 'Generate images', conditional: false, replacements: [] },
         ] } }
       } }, 
@@ -336,12 +337,12 @@ for (const { name, runtime, policyServed } of bundleFixtures) {
         expect(actualCatalog.presets[0]?.id).toBe('sdk-preset-id')
         const actualTools = await requestPresetTools(face.presetManager, actualCatalog.presets[0]!.id)
         expect(actualTools.preset).toBe('sdk-preset-id')
-        expect(actualTools.tools.map(tool => tool.name)).toEqual(['read', 'pwsh', 'codex_connect_image_generate'])
+        expect(actualTools.tools.map(tool => tool.name)).toEqual(['read', 'pwsh', 'todo_write', 'codex_connect_image_generate'])
         const actualPrompts = await requestPresetPrompts(face.presetManager, actualCatalog.presets[0]!.id)
         expect(actualPrompts.preset).toBe('sdk-preset-id')
         expect(actualPrompts.sections[0]?.text).toBe('SDK native persona')
-        const policy = [{ preset: actualCatalog.presets[0]!.id, allow: [], replaceShell: false, replacePlan: false,
-          tools: [{ name: 'read', action: 'keep' as const }, { name: 'pwsh', action: 'codex-exec' as const }],
+        const policy = [{ preset: actualCatalog.presets[0]!.id, allow: [], replacePlan: false,
+          tools: [{ name: 'read', action: 'keep' as const }, { name: 'todo_write', action: 'codex-plan' as const }],
           promptOverrides: [{ name: 'deployment:persona-prefix' as const, text: '' }] }]
         await expect(saveToolPolicy(tabPolicyForm, policy, 11)).resolves.toBe(true)
         expect(mutate).toHaveBeenLastCalledWith(TOOL_POLICY_NAMESPACE, [{ op: 'set', path: ['rules'], value: policy }], 11)
@@ -357,7 +358,7 @@ for (const { name, runtime, policyServed } of bundleFixtures) {
         expect(page).not.toContain('toolPolicyEmptyAllow')
         expect(page).not.toContain('toolPolicyAdvanced')
         expect(page).toContain('data-tool-name="read"')
-        expect(page).toContain('exec_command + write_stdin')
+        expect(page).toContain('update_plan')
         expect(page).not.toContain('toolPolicyEnable')
         expect(page).toContain('Readable SDK preset')
         expect(page).toContain('data-preset-id="sdk-preset-id"')

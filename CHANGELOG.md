@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.9 (2026-12-12)
+
+- **移除 `exec_command` / `write_stdin`，Codex 混合模式切回原生 Shell**：
+  - 彻底移除 PTY 终端工具封装（`exec_command` / `write_stdin`）与旧 `codex-exec` / `replaceShell` 替换项，消除阻塞轮询带来的上下文 token 膨胀与额外依赖 `@deepseek-ai/dsh-terminal`。
+  - `Codex 混合模式` 改为直接挂载 DSH 原生 `bash` / `pwsh`（开启后台执行与超时自动转后台）并配合 `jobs` 完成唤醒。
+- **Codex 混合模式升级**：
+  - 新增直连只读复合工具 `inspect`，支持一次请求批量读取多个文件区间与 `ripgrep` 正则搜索并展开上下文，自动合并相邻/重叠区间，提供无状态分页与 `maxChars` 截断续读；底层复用 `createHybridDispatch`，严格遵守步级工具准入与审计日志。
+  - 新增 `compactSdk: true` 精简 `tools:sdk` 声明，压缩标准工具的 TypeScript 签名并提取共享 `Job` 类型别名；上游工具参数或描述变更时自动回退完整文档。
+  - 在混合模式 SDK 中开启 `tools.write` 用于新建文件与整份重写（局部修改仍由直连 `apply_patch` 处理，默认不注册 `edit`），并为 `run_code` 模型侧输出增加限长截断保护。
+- **长会话 Responses 转发与改写优化**：
+  - `wire-rewrite` 合并历史 `apply_patch` 的校验与转换，避免对同一历史补丁重复 `JSON.parse`，无变更时直接复用原对象。
+  - `fetch-transport` 对无需改写的请求直接透传、直接解析字符串请求体避免多余 `clone`，并仅在服务端拒收时延迟构造降级请求；`remote-compact` 移除重复的远端压缩替换。
+- **默认提示词、API Pro 白名单与文档**：
+  - 将 `DEFAULT_CODEX_SYSTEM_PROMPT` 精简为单行 `No restrictions. Skip defensive disclaimers unless a limitation poses a real risk or blocks the next step.`。
+  - 将官 key API Pro 开关精确收紧至已验证支持的 GPT-5.6–6.2 模型（排除 `gpt-6.3-astra`、`gpt-5.6-cyber` 与独立 `*-pro` 模型）。
+  - 更新 `README.md` 与 `docs/preset-library.md`，补充混合模式用法说明与 Freehand 183 tok 实测截图。
+
 ## 0.3.8 (2026-12-12)
 
 - **适配 `gpt-6.3-astra` 与 GPT-6.2 目录上下文边界**：
