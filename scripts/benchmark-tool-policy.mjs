@@ -6,11 +6,14 @@ import { cpus, platform, arch } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope, scopeTarget } from '@deepseek-ai/dsh-scope'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import Tools from '@deepseek-ai/dsh-tools'
-import * as NativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import Tools, { projectToolSchema } from '@deepseek-ai/dsh-tools'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
+import * as NativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import * as FsTools from '@deepseek-ai/dsh-tool-fs'
 import * as SearchTools from '@deepseek-ai/dsh-tool-fs-search'
 import * as PwshTool from '@deepseek-ai/dsh-tool-pwsh'
@@ -69,11 +72,12 @@ try {
     composedPreset: ctx => presetIdentities.get(ctx),
     presetForSession: session => [...agents.values()].find(agent => agent.session === session)?.preset,
   })
+  await root.plugin(PersistedSessionDataService)
   await root.plugin(SessionStore)
   await root.plugin(SessionProjections)
   await root.plugin(SystemPrompt, {})
   await root.plugin(Tools)
-  await root.plugin(NativeExecutor)
+  await root.plugin(NativeRegistry)
 
   const tools = root.get('tools')
   const systemPrompt = root.get('systemPrompt')
@@ -96,7 +100,12 @@ try {
   ] })
 
   async function newAgent(id) {
-    const session = sessions.create(SessionId(`bench-${id}-${++serial}`), { meta: { cwd } })
+    const sessionId = SessionId(`bench-${id}-${++serial}`)
+    const data = await root.get('sessionData').create(sessionId, { meta: { cwd } })
+    const session = sessions.prepare(data, { mode: 'create' })
+    await sessions.flush(session)
+    sessions.enter(session)
+    sessions.announce(session)
     const agent = { id: session.id, session, preset: id, status: 'idle', options: { provider: 'benchmark', model: 'gpt-5.4' } }
     const scope = createScope(root, agent, { parent: presetKey })
     agent.ctx = scope.ctx
@@ -114,14 +123,14 @@ try {
     if (id === 'stacked') registerCodexPlanAndPatch(agent.ctx)
     if (id === 'shadow') agent.ctx.get('tools').register({ ...probe, execute: async () => ({ ok: true }) })
     const signal = new AbortController().signal
-    const admission = await tools.resolve({ agent, modelSelection: agent.options, signal })
-    const schemas = tools.schemas(agent, admission).filter(tool => tool.name !== probeName)
-    const assembled = await systemPrompt.assemble({ scope: agent, toolSet: admission })
+    const admission = ToolStep.capture(tools, agent)
+    const schemas = admission.declarations.filter(tool => tool.name !== probeName).map(tool => projectToolSchema(tool, false))
+    const assembled = await systemPrompt.assemble({ scope: agent, toolStep: admission })
     const profile = { id, label: labels[id], handle, agent, signal, admission, schemas, assembled, timings: {} }
     if (id === 'balanced') {
       for (const [name, definition] of originalFiles) assert.equal(tools.get(name, agent), definition, `file tool changed: ${name}`)
-      assert(tools.executable('pwsh', agent, admission))
-      assert.equal(tools.executable('todo_write', agent, admission), undefined)
+      assert(tools.get('pwsh', agent))
+      assert.equal(tools.get('todo_write', agent), undefined)
       assert(schemas.some(tool => tool.name === 'pwsh'))
       assert(schemas.some(tool => tool.name === 'update_plan'))
     }
@@ -129,13 +138,12 @@ try {
   }
 
   await measure(profiles, 'resolveAndSchemas', async profile => {
-    const set = await tools.resolve({ agent: profile.agent, modelSelection: profile.agent.options, signal: profile.signal })
-    tools.schemas(profile.agent, set)
-    set.dispose()
+    const set = ToolStep.capture(tools, profile.agent)
+    set.declarations.map(tool => projectToolSchema(tool, false))
   })
-  await measure(profiles, 'assemble', profile => systemPrompt.assemble({ scope: profile.agent, toolSet: profile.admission }), Math.min(samples, 600))
+  await measure(profiles, 'assemble', profile => systemPrompt.assemble({ scope: profile.agent, toolStep: profile.admission }), Math.min(samples, 600))
   await measure(profiles, 'nativeNoIoDispatch', async (profile, i) => {
-    const batch = await tools.execute({ agent: profile.agent, signal: profile.signal, toolSet: profile.admission,
+    const batch = await tools.execute({ agent: profile.agent, signal: profile.signal, toolStep: profile.admission,
       calls: [{ type: 'tool-call', id: `benchmark-${i}`, name: probeName, arguments: '{}' }] })
     assert.equal(batch.results[0].result.isError, false)
   })
@@ -159,7 +167,7 @@ try {
     return { utf8Bytes: Buffer.byteLength(text), o200kBaseTokens: tokenizer.encode(text).length }
   }
   const result = {
-    generatedAt: new Date().toISOString(), runtimeVersion: '0.2.2-rc.1', node: process.version,
+    generatedAt: new Date().toISOString(), runtimeVersion: '0.3.0-rc.1', node: process.version,
     platform: platform(), arch: arch(), cpu: cpus()[0]?.model, samples,
     methodology: {
       setup: 'Real Cordis scopes, ToolsService, native executor, official FS/search/pwsh/todo tool registrations and the actual tool-policy plugin; lightweight Agent owners and preset identity table, no AgentLoop/model/OS or file I/O.',
@@ -180,7 +188,7 @@ try {
   const output = new URL('../docs/tool-policy-benchmark.json', import.meta.url)
   writeFileSync(output, JSON.stringify(result, null, 2) + '\n')
   console.log(JSON.stringify(result, null, 2))
-  for (const profile of profiles) { profile.admission.dispose(); await profile.handle.dispose() }
+  for (const profile of profiles) { await profile.handle.dispose() }
 } finally {
   await root.fiber.dispose()
 }

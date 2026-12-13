@@ -1,6 +1,6 @@
 /** Ephemeral in-memory per-session OpenAI API Pro mode flags (never persisted). */
 
-import type { Context } from '@deepseek-ai/cordis'
+import { symbols, type Context } from '@deepseek-ai/cordis'
 
 const MAX_SESSION_ENTRIES = 256
 const MAX_SESSION_ID_LENGTH = 256
@@ -70,7 +70,19 @@ const storesByRoot = new WeakMap<object, SessionProModeStore>()
 
 /** Resolve the ephemeral Pro-mode store bound to this Cordis root context. */
 export function proModeStoreFor(ctx: Context | object): SessionProModeStore {
-  const root = (ctx as { root?: object }).root ?? ctx
+  const symbolRoot = (ctx as Record<PropertyKey, unknown>)[symbols.root]
+  let root: object
+  if (typeof symbolRoot === 'object' && symbolRoot !== null) {
+    root = symbolRoot
+  } else {
+    root = ctx
+    try {
+      const legacy = (ctx as { root?: unknown }).root
+      if (typeof legacy === 'object' && legacy !== null) root = legacy
+    } catch {
+      // Cordis 4.2 rejects unknown string properties on Context proxies.
+    }
+  }
   let store = storesByRoot.get(root)
   if (store === undefined) {
     store = createSessionProModeStore()

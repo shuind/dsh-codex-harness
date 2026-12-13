@@ -28,7 +28,7 @@ import {
 } from '../contracts/ui-contracts.ts'
 import type { LlmProvidersMap } from '../contracts/ui-contracts.ts'
 import { hasPresetPromptOverride } from '../policy/tool-capabilities.ts'
-import { registerPresetDefaultAllowedTools } from '../policy/deferred-tools.ts'
+import { readScopeRegisteredTool, readScopeRegisteredTools, registerPresetDefaultAllowedTools } from '../policy/deferred-tools.ts'
 import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
 import { registerCodexActivityProjection } from '../presets/activity.ts'
 import { proModeStoreFor } from '../presets/pro-mode-store.ts'
@@ -293,11 +293,11 @@ export function apply(ctx: Context, config: Config = {}): void {
         const agentTools = agent.ctx.get('tools')
         if (agentTools === undefined) return
         const upstream = scopeParentOf(agent)
-        const deny = agentTools.definitions(upstream)
+        const deny = readScopeRegisteredTools(agentTools, upstream)
           .map(def => def.name)
           .filter(toolName => !allowedTools.has(toolName)
-            && agentTools.get(toolName, agent) !== undefined
-            && agentTools.get(toolName, upstream) === agentTools.get(toolName, agent))
+            && readScopeRegisteredTool(agentTools, toolName, agent) !== undefined
+            && readScopeRegisteredTool(agentTools, toolName, upstream) === readScopeRegisteredTool(agentTools, toolName, agent))
         if (deny.length === 0) return
         agent.ctx.effect(() => agentTools.restrict({ deny }), 'freehand: standalone single-shell tools')
       })

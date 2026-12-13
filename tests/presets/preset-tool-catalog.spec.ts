@@ -3,10 +3,10 @@ import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentPresetRegistry from '@deepseek-ai/dsh-agent-preset-registry'
-import SessionStore from '@deepseek-ai/dsh-session'
-import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools, { defineTool } from '@deepseek-ai/dsh-tools'
+import * as NativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { mountSessionServices } from '../fixtures/session-helper.ts'
 import { readPresetToolCatalog } from '../../src/presets/preset-tool-catalog.ts'
 import { presetToolCatalogSchema } from '../../src/contracts/preset-editor-schema.ts'
 import { registerHybridDefaultDeferredTools } from '../../src/policy/deferred-tools.ts'
@@ -30,11 +30,11 @@ async function registryFixture() {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(Loader, { baseUrl: import.meta.url })
-  await ctx.plugin(SessionStore)
-  await ctx.plugin(SessionProjections)
+  await mountSessionServices(ctx)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(SystemPrompt, {})
   await ctx.plugin(Tools)
+  await ctx.plugin(NativeRegistry)
   await ctx.plugin(AgentPresetRegistry, { default: 'first' })
   const condition = { calls: 0 }
   ctx.provide('catalogTestCounter', condition)
@@ -61,8 +61,8 @@ describe('read-only preset tool inventory', () => {
     expect(first.tools.find(row => row.name === 'edit')?.replacements).toEqual([
       { action: 'codex-patch', tools: ['apply_patch'], available: true },
     ])
-    expect(first.tools.find(row => row.name === 'todo_write')).toMatchObject({ conditional: true,
-      replacements: [{ action: 'codex-plan', tools: ['update_plan'], available: false, reason: 'conditional' }] })
+    expect(first.tools.find(row => row.name === 'todo_write')).toMatchObject({ conditional: false,
+      replacements: [{ action: 'codex-plan', tools: ['update_plan'], available: true }] })
     expect(second.tools.find(row => row.name === 'todo_write')?.replacements).toEqual([
       { action: 'codex-plan', tools: ['update_plan'], available: false, reason: 'target-exists' },
     ])
@@ -71,7 +71,7 @@ describe('read-only preset tool inventory', () => {
     expect(h.condition.calls).toBe(0)
     expect(created).not.toHaveBeenCalled()
     expect(h.ctx.get('agents')!.list()).toEqual([])
-    expect(h.ctx.get('tools')!.definitions()).toEqual([])
+    expect(h.ctx.get('tools')!.getAll()).toEqual([])
     expect(presetToolCatalogSchema.safeParse(first).success).toBe(true)
   })
 
@@ -97,7 +97,7 @@ describe('read-only preset tool inventory', () => {
     contexts.push(ctx)
     const dispose = vi.fn(async () => {})
     ctx.provide('agentPresets', { acquireScope: vi.fn(async () => ({ key: {}, [Symbol.asyncDispose]: dispose })) } as never)
-    ctx.provide('tools', { definitions: () => { throw new Error('projection-failed') } } as never)
+    ctx.provide('tools', { getAll: () => { throw new Error('projection-failed') } } as never)
     await expect(readPresetToolCatalog(ctx, 'first')).rejects.toThrow('projection-failed')
     expect(dispose).toHaveBeenCalledTimes(1)
   })
@@ -106,10 +106,10 @@ describe('read-only preset tool inventory', () => {
     const ctx = new Context()
     contexts.push(ctx)
     ctx.provide('agentPresets', {} as never)
-    ctx.provide('tools', { definitions: vi.fn() } as never)
+    ctx.provide('tools', { getAll: vi.fn() } as never)
     await expect(readPresetToolCatalog(ctx, 'first')).rejects.toThrow('preset-tool-catalog-unavailable')
     await expect(readPresetToolCatalog(ctx, '')).rejects.toThrow('invalid-preset-id')
-    expect(ctx.get('tools')!.definitions).not.toHaveBeenCalled()
+    expect(ctx.get('tools')!.getAll).not.toHaveBeenCalled()
   })
 
   it('reports defaultDeferred on preset-declared deferred tools and passes schema validation', async () => {

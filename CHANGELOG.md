@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.10 (2026-12-13)
+
+- **适配 DeepSeek Harness `0.3.0-rc.1`（Cordis `4.2.0` / Schemastery `3.20.0` / React `19.3.1`）**：
+  - 将宿主兼容范围更新为 `engines.dsh: >=0.3.0-rc.1 <=0.3.0-rc.1`，升级全部 `@deepseek-ai/dsh-*` 依赖并迁移至 `dsh-tool-registry-native` / `dsh-tool-registry-ptc` 与拆分后的 `dsh-session-*` 服务。
+  - 将 `CodexHybridExecutor` 迁移至 DSH `0.3.0` `ToolRegistry` 根注册模型（`ctx.tools.setRoot()`、`ToolStep`、`ToolCallParent`、`PtcRunResult.output`、`ptc-runtime/state-lost`）；工具策略与延迟加载（`deferLoading`）改用 `tools.include()` + `tools.restrict()` 替代已移除的 `{ when }`。
+  - 修复 Cordis `4.2.0` `symbols.root` 与作用域服务注入兼容性、React `19.3.1` `useRef` 签名、客户端设置槽位（`settings.section`）以及 `/compact local` 对 DSH `0.3.0` 新压缩指令前缀的识别。
+
 ## 0.3.9 (2026-12-12)
 
 - **移除 `exec_command` / `write_stdin`，Codex 混合模式切回原生 Shell**：

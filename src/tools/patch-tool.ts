@@ -12,7 +12,7 @@ import type { FileDiff, ToolCallView, ToolExecution } from '@deepseek-ai/dsh-too
 import { APPLY_PATCH_DESCRIPTION, applyPatchHunks, parsePatch } from './patch.ts'
 import type { PatchFile } from './patch.ts'
 import type { CodexSettings } from '../contracts/settings.ts'
-import { assertCapabilityEnabled, codexToolEnabled, markCodexTool } from '../policy/tool-capabilities.ts'
+import { assertCapabilityEnabled, registerConditionalCodexTool } from '../policy/tool-capabilities.ts'
 
 export interface AppliedFile {
   path: string
@@ -285,7 +285,7 @@ export function registerPatchTool(
     presetEnabled,
     ...(presetOverridesLegacy ? { presetOverridesLegacy: true } : {}),
   }
-  return tools.register(markCodexTool(defineTool({
+  const definition = defineTool({
     name: 'apply_patch',
     description: APPLY_PATCH_DESCRIPTION,
     parameters: {
@@ -327,5 +327,6 @@ export function registerPatchTool(
       const view = presentPatchCall(args.input)
       return view.card === 'diff' ? { card: 'diff', title: view.title, diffs: view.diffs } : undefined
     },
-  }), metadata), { when: context => codexToolEnabled(ctx, context?.agent, 'apply_patch', metadata, currentSettings, authority) })
+  })
+  return registerConditionalCodexTool(ctx, definition, metadata, currentSettings, authority)
 }

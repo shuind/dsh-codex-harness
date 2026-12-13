@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import {
   apply,
   applyCodexPresentationSettings,
@@ -12,8 +12,11 @@ import {
 import { repairLegacyPiAiContextOverflow } from '../../src/responses/sse-diagnostics.ts'
 import { CODEX_SETTINGS_ENTRY } from '../../src/contracts/settings.ts'
 import { OPENAI_CODEX_SETTINGS_NAMESPACE } from '../../src/contracts/ui-contracts.ts'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
+import { createDetachedSessionSync, initDetachedSessionHost } from '../fixtures/session-helper.ts'
+
+beforeAll(async () => { await initDetachedSessionHost() })
 
 describe('Codex request settings', () => {
   it('accepts per-preset Codex capability overrides', () => {
@@ -189,7 +192,7 @@ describe('Codex request settings', () => {
   })
 
   it('does not override Codex Connect model context windows via syncCodexContextWindow', () => {
-    const session = Session.create(SessionId('codex-connect-context-preserve'))
+    const session = createDetachedSessionSync(SessionId('codex-connect-context-preserve'))
     session.append('turn/start', { turn: 1 })
     session.append('request/header', {
       header: { config: { provider: 'openai-codex', model: 'gpt-6.1-sol' } },
@@ -203,7 +206,7 @@ describe('Codex request settings', () => {
   })
 
   it('feeds the live context override into the official context projection', () => {
-    const session = Session.create(SessionId('codex-context-projection'))
+    const session = createDetachedSessionSync(SessionId('codex-context-projection'))
     session.append('turn/start', { turn: 1 })
     session.append('request/header', {
       header: { config: { provider: 'relay', model: 'gpt-5.4' } },
@@ -227,7 +230,7 @@ describe('Codex request settings', () => {
   })
 
   it('waits for request context publication before appending the projection override', async () => {
-    const session = Session.create(SessionId('codex-context-event'))
+    const session = createDetachedSessionSync(SessionId('codex-context-event'))
     session.append('turn/start', { turn: 1 })
     session.append('request/header', {
       header: { config: { provider: 'relay', model: 'gpt-5.4' } },
@@ -279,7 +282,7 @@ describe('Codex request settings', () => {
   })
 
   it('preserves in-history prompt capability when synchronizing only capacity', () => {
-    const session = Session.create(SessionId('codex-context-capability'))
+    const session = createDetachedSessionSync(SessionId('codex-context-capability'))
     session.append('turn/start', { turn: 1 })
     session.append('request/header', {
       header: { config: { provider: 'relay', model: 'gpt-5.4' } }, reason: 'initial',
@@ -294,7 +297,7 @@ describe('Codex request settings', () => {
   })
 
   it('refreshes an open session when the resolved Codex setting changes', () => {
-    const session = Session.create(SessionId('codex-context-setting-update'))
+    const session = createDetachedSessionSync(SessionId('codex-context-setting-update'))
     session.append('turn/start', { turn: 1 })
     session.append('request/header', {
       header: { config: { provider: 'relay', model: 'gpt-5.4' } },
@@ -405,7 +408,7 @@ describe('Codex request settings', () => {
   })
 
   it('syncs open openai-codex sessions from llm-openai-codex without leaking codex.contextWindow', () => {
-    const session = Session.create(SessionId('codex-connect-context-sync'))
+    const session = createDetachedSessionSync(SessionId('codex-connect-context-sync'))
     session.append('turn/start', { turn: 1 })
     session.append('request/header', { header: { config: { provider: 'openai-codex', model: 'gpt-6.1-sol' } }, reason: 'initial' })
     session.append('request/context', { provider: 'openai-codex', model: 'gpt-6.1-sol', contextWindow: 500_000 })

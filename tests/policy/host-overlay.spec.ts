@@ -141,12 +141,12 @@ describe('opt-in Host tool policy', () => {
 
   it.each(['todo_write', 'edit'])('refuses conditional %s and rolls back every mask', async sourceName => {
     const h = await harness()
-    const source = h.preset('standard', [sourceName, 'read', 'other_tool'], { [sourceName]: () => true })
+    const source = h.preset('standard', [sourceName, 'read', 'other_tool'], { [sourceName]: () => false })
     await h.mount({ rules: [{ preset: 'standard', replacePatch: sourceName === 'edit', deny: ['other_tool'] }] })
     const candidate = h.prepare('standard')
     await expect(candidate.publish()).rejects.toThrow(/conditional source tool/)
-    expect(h.names(candidate.agent)).toEqual(Object.keys(source.definitions))
-    expect(h.ctx.tools.get(sourceName, candidate.agent)).toBe(source.definitions[sourceName])
+    expect(h.names(candidate.agent)).toEqual(['read', 'other_tool'])
+    expect(h.ctx.tools.get(sourceName, source.key)).toBe(source.definitions[sourceName])
     expect(h.ctx.tools.get('update_plan', candidate.agent)).toBeUndefined()
     expect(h.ctx.tools.get('apply_patch', candidate.agent)).toBeUndefined()
   })
@@ -170,7 +170,7 @@ describe('opt-in Host tool policy', () => {
       { preset: 'local', [mask]: ['local_tool'] },
     ] })
     const unknown = h.prepare('standard')
-    await expect(unknown.publish()).rejects.toThrow(/unknown global tool/)
+    await expect(unknown.publish()).rejects.toThrow(/unknown inherited tool/)
     expect(h.names(unknown.agent)).toEqual(Object.keys(source.definitions))
     const own = capability('local_tool')
     const local = h.prepare('local', [own])
@@ -261,7 +261,7 @@ describe('opt-in Host tool policy', () => {
     await candidate.publish()
     candidate.switchPreset('conditional')
     expect(h.ctx.tools.get('update_plan', candidate.agent)).toBeUndefined()
-    expect(h.ctx.tools.get('todo_write', candidate.agent)).toBe(invalid.definitions.todo_write)
+    expect(h.ctx.tools.get('todo_write', invalid.key)).toBe(invalid.definitions.todo_write)
     expect(warnings).toHaveBeenCalledWith(expect.stringContaining('conditional source tool'))
   })
 

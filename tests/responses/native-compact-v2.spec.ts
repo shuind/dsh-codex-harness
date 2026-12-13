@@ -12,9 +12,12 @@ import {
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import SessionStore, { Session, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolsService, { defineTool } from '@deepseek-ai/dsh-tools'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
+import * as NativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { createDetachedSession, mountSessionServices } from '../fixtures/session-helper.ts'
 import CodexCompactionEngine, { runCodexCompactionMode } from '../../src/entries/compaction.ts'
 import { apply } from '../../src/entries/index.ts'
 import { yieldDeferredToolsOverlay } from '../../src/policy/deferred-tools.ts'
@@ -138,12 +141,13 @@ describe('Codex Connect delegation and V2 remote compaction parity', () => {
   it('neutralizes DSH local-compaction prompt prefix under runCodexCompactionMode(local) and preserves deferred tools on dsh-codex-connect checkpoints', async () => {
     const ctx = new Context()
     contexts.push(ctx)
-    await ctx.plugin(SessionStore)
+    await mountSessionServices(ctx)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(SystemPrompt, {})
     await ctx.plugin(ToolsService)
+    await ctx.plugin(NativeRegistry)
 
-    const session = Session.create(SessionId('local-override-test'))
+    const session = await createDetachedSession(SessionId('local-override-test'))
     for (let turn = 1; turn <= 2; turn += 1) {
       session.append('turn/start', { turn })
       session.append('user/message', createUserMessage({ content: [{ type: 'text', text: `user ${turn}` }], source: { kind: 'user' } }), { surfaceOp: 'append' })
@@ -193,7 +197,7 @@ describe('Codex Connect delegation and V2 remote compaction parity', () => {
     const agentObj = { id: session.id, session, status: 'idle', options: { provider: 'openai-codex', model: 'gpt-5.6-luna' } } as Agent
     await runCodexCompactionMode('local', () =>
       engine.compactRegion(session.surface.nodes[0]!, session.surface.nodes[3]!, agentObj, new AbortController().signal))
-    expect(lastInstructionText.startsWith('\nYou are now acting as a compaction engine')).toBe(true)
+    expect(lastInstructionText.startsWith('\nYou are performing a CONTEXT CHECKPOINT COMPACTION')).toBe(true)
 
     const scoped = createScope(ctx, agentObj)
     Object.assign(agentObj, { ctx: scoped.ctx })
@@ -205,7 +209,7 @@ describe('Codex Connect delegation and V2 remote compaction parity', () => {
       execute: async () => ({}),
     })
     const disposer = scoped.ctx.effect(function* () {
-      yield* yieldDeferredToolsOverlay(ctx.tools, ctx.systemPrompt, [workflowTool], agentObj)
+      yield* yieldDeferredToolsOverlay(scoped.ctx.get('tools')!, scoped.ctx.get('systemPrompt')!, [workflowTool], agentObj)
     }, 'test-deferred')
     const act = ctx.tools.get('activate_tools', agentObj)!
     await act.execute({ names: ['workflow'] }, { agent: agentObj, signal: new AbortController().signal } as never)
@@ -223,9 +227,8 @@ describe('Codex Connect delegation and V2 remote compaction parity', () => {
       model: 'gpt-5.6-luna',
     })
     session.append('compaction/end', { compactionId: CompactionId('cc-1'), turn: null })
-    const admitted = await ctx.tools.resolve({ agent: agentObj, signal: new AbortController().signal, modelSelection: { provider: 'test', model: 'test' } })
-    expect(ctx.tools.schemas(agentObj, admitted).map(t => t.name)).toContain('workflow')
-    admitted.dispose()
+    const admitted = ToolStep.capture(ctx.tools, agentObj)
+    expect(admitted.declarations.map(t => t.name)).toContain('workflow')
     await disposer()
   })
 
@@ -440,6 +443,7 @@ describe('Codex Connect delegation and V2 remote compaction parity', () => {
 
       const ctx = new Context()
       contexts.push(ctx)
+      await mountSessionServices(ctx)
       ctx.provide('codexPreferences', { current: () => ({ contextWindow: 272_000 }) } as never)
       ctx.provide('llm', {
         resolveModelInfo: async (): Promise<LlmResolvedModelInfo> => ({

@@ -86,3 +86,41 @@ export function assertCapabilityEnabled(
     throw new Error(`${toolName}: disabled in Codex Harness plugin settings`)
   }
 }
+
+function isAgentScope(scope: ScopeKey | undefined): scope is Agent {
+  return typeof scope === 'object' && scope !== null && 'session' in scope && 'ctx' in scope
+}
+
+/**
+ * Include a Codex-owned tool through a dynamic scope-aware source (DSH 0.3.0+
+ * replacement for `{ when }`). Unscoped and non-Agent preset/catalog views see
+ * the registered definition so its `codexToolMetadata` can be inspected; Agent
+ * scopes evaluate `codexToolEnabled`.
+ */
+export function registerConditionalCodexTool(
+  ctx: Context,
+  definition: ToolDefinition,
+  metadata: CodexToolMetadata,
+  current: () => CodexSettings,
+  authority?: boolean,
+): () => void {
+  const marked = markCodexTool(definition, metadata)
+  const visible = (scope: ScopeKey | undefined): boolean => {
+    if (authority !== undefined) return authority
+    if (isAgentScope(scope)) return codexToolEnabled(ctx, scope, marked.name, metadata, current, authority)
+    return true
+  }
+  const tools = typeof (ctx as Partial<Context>).get === 'function' ? ctx.get('tools') : ctx.tools
+  if (tools === undefined) throw new Error(`${marked.name}: ctx.tools is unavailable`)
+  if (typeof tools.include !== 'function') {
+    return tools.register(marked)
+  }
+  return tools.include({
+    get(name: string, scope?: ScopeKey): ToolDefinition | undefined {
+      return name === marked.name && visible(scope) ? marked : undefined
+    },
+    getAll(scope?: ScopeKey): readonly ToolDefinition[] {
+      return visible(scope) ? [marked] : []
+    },
+  })
+}

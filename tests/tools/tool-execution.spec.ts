@@ -3,6 +3,7 @@ import { readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { BlockAssembler } from '@deepseek-ai/dsh-llm'
 import type { ToolCallBlock } from '@deepseek-ai/dsh-llm'
+import { projectToolSchema } from '@deepseek-ai/dsh-tools'
 import { FsError } from '@deepseek-ai/dsh-fs'
 import { sandboxDenialMarker } from '@deepseek-ai/dsh-sandbox'
 import * as PiAiPlugin from '@deepseek-ai/dsh-llm-pi-ai'
@@ -182,8 +183,8 @@ describe('mock HTTP SSE -> real current pi-ai parser -> native executor -> offic
       transport: 'sse', models: [{ id: 'gpt-5.4', contextWindow: 400_000, maxTokens: 1024, input: ['text'], reasoningEfforts: false }],
       retryPolicy: { mode: 'normal', maxRetries: 0 },
     } } })
-    const toolSet = await h.admit()
-    const tools = h.ctx.tools.schemas(h.agent, toolSet)
+    const toolStep = await h.admit()
+    const tools = toolStep.declarations.map(def => projectToolSchema(def, false))
     const assembler = new BlockAssembler()
     for await (const chunk of h.ctx.llm.stream({
       provider: 'relay', model: 'gpt-5.4', messages: h.session.deriveMessages(), tools, signal: h.signal,
@@ -194,7 +195,7 @@ describe('mock HTTP SSE -> real current pi-ai parser -> native executor -> offic
     expect(calls[0]!.name).toBe('apply_patch')
     expect(JSON.parse(calls[0]!.arguments)).toEqual({ input: inputPatch })
     expect(requests[0]!.tools.find((tool: any) => tool.name === 'apply_patch')).toMatchObject({ type: 'custom', format: { type: 'grammar' } })
-    const batch = await h.dispatch(calls, toolSet, assembler.message({ provider: 'relay', model: 'gpt-5.4' }))
+    const batch = await h.dispatch(calls, toolStep, assembler.message({ provider: 'relay', model: 'gpt-5.4' }))
     expect(batch.results[0]!.result.isError).toBe(isError)
     if (isError) expect(resultText(batch.results[0]!.result)).toContain('file not found')
     else expect(await readFile(join(h.root, 'protocol.txt'), 'utf8')).toBe('from custom tool\n')

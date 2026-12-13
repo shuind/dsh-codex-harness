@@ -1,7 +1,7 @@
 /** Read-only batch inspection using the same admitted read/grep bindings as run_code. */
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { toolErrorMessage } from '@deepseek-ai/dsh-tools/pipeline'
 import { fallbackHits, fitWindow, label, searchPage, type Match, type Page, type Range, type Window } from './inspect-output.ts'
+import { toolErrorMessage } from './program-calls.ts'
 import { createHybridDispatch, type HybridDispatchHost } from './subcall-scheduler.ts'
 
 const MAX_RANGES = 16

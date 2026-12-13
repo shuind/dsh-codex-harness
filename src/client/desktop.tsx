@@ -395,7 +395,7 @@ export function CodexSettingsTab(props: DesktopSettingsProps & { initialPage?: S
   const hasUpdate = updateSnapshot?.status === 'update-available' && updateSnapshot.latestVersion !== undefined
   const imageEnabled = connectSnapshot?.status === 'ready' ? connectSnapshot.imageGenerationEnabled === true : undefined
   const subagentEnabled = settingsSnapshot?.status === 'ready' ? settingsSnapshot.value?.codexSubagentEnabled === true : undefined
-  const prevRegistration = useRef<string>()
+  const prevRegistration = useRef<string | undefined>(undefined)
   const registrationKey = `${String(imageEnabled)}:${String(subagentEnabled)}`
   useEffect(() => {
     if (prevRegistration.current !== undefined && prevRegistration.current !== registrationKey) {
@@ -476,7 +476,7 @@ export function apply(ctx: Context): void {
       return desktop.configForms.whileServed(['codex'], () => {
         const disposers: Array<() => void> = []; const dispose = () => { for (const off of disposers.splice(0).reverse()) off() }
         try {
-          disposers.push(host.slots.inject('settings.plugins.tab', () => host.slots.register({ name: 'settings.plugins.tab', id: 'codex-harness', order: 30,
+          disposers.push(host.slots.inject('settings.section', () => host.slots.register({ name: 'settings.section', id: 'codex-harness', order: 30,
             label: () => t('settingsTabLabel'), locale: 'codex', inject: injected }, CodexSettingsTab)))
           disposers.push(host.slots.inject('plugins.bundle.config', () => host.slots.register({
             name: 'plugins.bundle.config',

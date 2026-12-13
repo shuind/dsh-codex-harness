@@ -1,22 +1,21 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it, vi } from 'vitest'
 import * as cordis from '@deepseek-ai/cordis'
+import * as clientStore from '@deepseek-ai/dsh-client-store'
 import Schema from '@deepseek-ai/schemastery'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { apply, inject } from '../../src/entries/client.tsx'
 import { apply as applyConfigForms, adaptConfigForm, CodexSettingsTab, DesktopSettingsCard, saveDesktopSettings } from '../../src/client/desktop.tsx'
-import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
+import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots/src/client/index.ts'
 import { saveToolPolicy, TOOL_POLICY_NAMESPACE } from '../../src/client/tool-policy.tsx'
 import { requestPresetCatalog, requestPresetPrompts, requestPresetTools } from '../../src/client/preset-requests.ts'
 
 const currentRuntime = resolve('node_modules/@deepseek-ai')
 const bundleFixtures = [
-  { name: 'current Client 0.2.2-rc.1 bundles', runtime: currentRuntime, policyServed: true },
-  { name: 'current Client 0.2.2-rc.1 bundles without policy namespace', runtime: currentRuntime, policyServed: false },
+  { name: 'current Client 0.3.0-rc.1 bundles', runtime: currentRuntime, policyServed: true },
+  { name: 'current Client 0.3.0-rc.1 bundles without policy namespace', runtime: currentRuntime, policyServed: false },
 ]
 
 describe('desktop client contracts', () => {
@@ -44,7 +43,7 @@ describe('desktop client contracts', () => {
     const ctx = new cordis.Context()
     const core = new SlotCore()
     core.register({ name: 'root', children: {
-      'settings.plugins.tab': { kind: 'list', scope: 'root' },
+      'settings.section': { kind: 'list', scope: 'root' },
       ...(bundlePage ? { 'plugins.bundle.config': { kind: 'keyed' as const, scope: 'root' as const } } : {}),
       'conversation.input.right': { kind: 'list', scope: 'session' },
       'conversation.input.dock': { kind: 'list', scope: 'session' },
@@ -85,7 +84,7 @@ describe('desktop client contracts', () => {
       await fiber.await()
       // The settings contribution waits for its self-mounted Remote child.
       for (let turn = 0; turn < 15; turn++) await Promise.resolve()
-      const tab = registrations.find(options => options.name === 'settings.plugins.tab')
+      const tab = registrations.find(options => options.name === 'settings.section')
       expect(tab).toMatchObject({ id: 'codex-harness', order: 30, locale: 'codex' })
       expect(tab.label()).toBe('settingsTabLabel')
       const page = registrations.find(options => options.name === 'plugins.bundle.config')
@@ -100,7 +99,7 @@ describe('desktop client contracts', () => {
       expect(mutate).toHaveBeenLastCalledWith([{ op: 'set', path: ['persona'], value: 'Staged' }], 12)
       await fiber.dispose()
       expect(withdraw).toHaveBeenCalledOnce()
-      expect(core.entries('settings.plugins.tab')).toHaveLength(0)
+      expect(core.entries('settings.section')).toHaveLength(0)
       if (bundlePage !== null) expect(core.entries('plugins.bundle.config')).toHaveLength(0)
     } finally {
       await ctx.fiber.dispose()
@@ -149,25 +148,12 @@ for (const { name, runtime, policyServed } of bundleFixtures) {
   const settingsBundle = resolve(runtime, 'dsh-client-ui-settings/lib/client.js')
   describe(name, () => {
   it('activates the universal entry against real ConfigForms and SlotCore, writes and disposes the Remote', async () => {
-    const nativeImport = (url: string) => import(/* @vite-ignore */ url)
-    // The read-only app extraction omits third-party packages. Supply those
-    // dependencies from the test install, while executing its actual store.
-    const require = createRequire(import.meta.url)
-    const dependency = (name: string, subpath = '') => require(subpath === '' ? name : `${name}/${subpath}`)
-    const storeSource = readFileSync(resolve(runtime, 'dsh-client-store/lib/index.js'), 'utf8')
-      .replace(/^import .*;$/gm, '').replace(/^export \{.*\};$/m, '')
-      .replaceAll('import.meta.env.MODE', '"production"')
-    const store = runInNewContext(`${storeSource}\n;({ createSnapshotStore })`, {
-      ...dependency('zustand', 'vanilla'), ...dependency('zustand', 'middleware'),
-      ...dependency('zustand', 'shallow'), ...dependency('immer'), console, queueMicrotask,
-    })
-    const { SlotCore } = await nativeImport(pathToFileURL(resolve(runtime, 'dsh-client-ui-slots/lib/index.js')).href)
     let settingsPlugin: any
     runInNewContext(readFileSync(settingsBundle, 'utf8'), {
       window: { __ModuleLoader__: { load: ({ factory }: any) => {
         settingsPlugin = factory((id: string) => {
           if (id === '@deepseek-ai/cordis') return cordis
-          if (id === '@deepseek-ai/dsh-client-store') return store
+          if (id === '@deepseek-ai/dsh-client-store') return clientStore
           throw new Error(`Unexpected desktop bundle dependency: ${id}`)
         })
       } } }, structuredClone, console,
@@ -175,13 +161,13 @@ for (const { name, runtime, policyServed } of bundleFixtures) {
     const ctx = new cordis.Context()
     const core = new SlotCore()
     core.register({ name: 'root', children: {
-      'settings.plugins.tab': { kind: 'list', scope: 'root' },
+      'settings.section': { kind: 'list', scope: 'root' },
       'plugins.bundle.config': { kind: 'keyed', scope: 'root' },
       'conversation.input.right': { kind: 'list', scope: 'session' },
       'conversation.input.dock': { kind: 'list', scope: 'session' },
     } }, () => null)
-    core.register({ name: 'settings.plugins.tab', id: 'all', order: 10 }, () => null)
-    core.register({ name: 'settings.plugins.tab', id: 'connect', order: 40 }, () => null)
+    core.register({ name: 'settings.section', id: 'all', order: 10 }, () => null)
+    core.register({ name: 'settings.section', id: 'connect', order: 40 }, () => null)
     const entries: any[] = []
     ctx.provide('slots', {
       spec: (key: any) => core.spec(key),
@@ -315,9 +301,9 @@ for (const { name, runtime, policyServed } of bundleFixtures) {
       expect(await inputFace.presetManager.remote.codexPresetEditor.proModeSet({ sessionId: 'session-pro-test', enabled: true })).toEqual({ ok: true, value: { enabled: true } })
       expect(await inputFace.presetManager.remote.codexPresetEditor.proModeGet('session-pro-test')).toEqual({ ok: true, value: { enabled: true } })
       expect(entries.find(entry => entry.options.id === 'codex-activity')?.options).toMatchObject({ name: 'conversation.input.dock', order: -100 })
-      const tab = entries.find(entry => entry.options.name === 'settings.plugins.tab')
+      const tab = entries.find(entry => entry.options.name === 'settings.section')
       expect(tab.options).toMatchObject({ id: 'codex-harness', order: 30, locale: 'codex' })
-      expect(core.entries('settings.plugins.tab').map((entry: any) => entry.options.id)).toEqual(['all', 'codex-harness', 'connect'])
+      expect(core.entries('settings.section').map((entry: any) => entry.options.id)).toEqual(['all', 'codex-harness', 'connect'])
       expect(tab.component).toBe(CodexSettingsTab)
       expect(tab.options.inject).toBe(card.options.inject)
       const face = card.options.inject()
@@ -426,18 +412,18 @@ for (const { name, runtime, policyServed } of bundleFixtures) {
       servesSettings = false
       ctx.emit('connection/reset')
       for (let turn = 0; turn < 50; turn++) await Promise.resolve()
-      expect(core.entries('settings.plugins.tab').map((entry: any) => entry.options.id)).toEqual(['all', 'connect'])
+      expect(core.entries('settings.section').map((entry: any) => entry.options.id)).toEqual(['all', 'connect'])
       expect(core.entries('plugins.bundle.config')).toHaveLength(0)
       servesSettings = true
       ctx.emit('connection/reset')
       for (let turn = 0; turn < 50; turn++) await Promise.resolve()
-      expect(core.entries('settings.plugins.tab').map((entry: any) => entry.options.id)).toEqual(['all', 'codex-harness', 'connect'])
+      expect(core.entries('settings.section').map((entry: any) => entry.options.id)).toEqual(['all', 'codex-harness', 'connect'])
       expect(core.entries('plugins.bundle.config')).toHaveLength(1)
     } finally {
       await ctx.fiber.dispose()
     }
     expect(unmount).toHaveBeenCalledOnce()
-    expect(core.entries('settings.plugins.tab').map((entry: any) => entry.options.id)).toEqual(['all', 'connect'])
+    expect(core.entries('settings.section').map((entry: any) => entry.options.id)).toEqual(['all', 'connect'])
   })
   })
 }

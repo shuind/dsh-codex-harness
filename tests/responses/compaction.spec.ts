@@ -3,12 +3,15 @@ import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
 import LlmRuntime, { createMessage, createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import type { LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
-import SessionStore from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import type { Session } from '@deepseek-ai/dsh-session'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import type { TokenMeasurement } from '@deepseek-ai/dsh-token-meter'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { createDetachedSessionSync, initDetachedSessionHost, mountSessionServices } from '../fixtures/session-helper.ts'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -39,12 +42,14 @@ class ContextAdapter extends LlmAdapter {
   }
 }
 
+beforeAll(async () => { await initDetachedSessionHost() })
+
 function sessionWithDurableContext(
   contextWindow: number,
   body = '',
   headerContextWindow?: number,
 ): Session {
-  const session = Session.create(SessionId('codex-compaction-context'))
+  const session = createDetachedSessionSync(SessionId('codex-compaction-context'))
   for (let turn = 1; turn <= 3; turn += 1) {
     session.append('turn/start', { turn })
     session.append('user/message', createUserMessage({
@@ -93,9 +98,15 @@ function pressureMeasurement(session: Session, totalTokens: number): TokenMeasur
   }
 }
 
+async function compactionCtx(): Promise<Context> {
+  const ctx = new Context()
+  await mountSessionServices(ctx)
+  return ctx
+}
+
 describe('Codex compaction context capacity', () => {
   it('does not use the adapter default when request/context records a 400K override', async () => {
-    const ctx = new Context()
+    const ctx = await compactionCtx()
     const session = sessionWithDurableContext(400_000)
     const measurement = pressureMeasurement(session, 250_000)
     const resolveModelInfo = vi.fn(async (): Promise<LlmResolvedModelInfo> => ({
@@ -120,7 +131,7 @@ describe('Codex compaction context capacity', () => {
   })
 
   it('uses the 400K override when evaluating routed pressure budgets', async () => {
-    const ctx = new Context()
+    const ctx = await compactionCtx()
     const session = sessionWithDurableContext(400_000)
     let totalTokens = 381_000
     const resolveModelInfo = vi.fn(async (): Promise<LlmResolvedModelInfo> => ({
@@ -151,7 +162,7 @@ describe('Codex compaction context capacity', () => {
   })
 
   it('uses the live Codex setting when official DSH reports only the model default', async () => {
-    const ctx = new Context()
+    const ctx = await compactionCtx()
     const session = sessionWithDurableContext(262_144)
     let totalTokens = 321_000
     ctx.provide('codexPreferences', {
@@ -181,7 +192,7 @@ describe('Codex compaction context capacity', () => {
   })
 
   it.each(['pressure', 'region'] as const)('passes the current capacity into auxiliary summaries via %s', async mode => {
-    const ctx = new Context()
+    const ctx = await compactionCtx()
     const session = sessionWithDurableContext(mode === 'region' ? 400_000 : 262_144)
     let summaryOptions: Record<string, unknown> | undefined
     if (mode === 'pressure') ctx.provide('codexPreferences', {
@@ -238,7 +249,7 @@ describe('Codex compaction context capacity', () => {
   })
 
   it('uses the changed live setting instead of a stale request-header override', async () => {
-    const ctx = new Context()
+    const ctx = await compactionCtx()
     const session = sessionWithDurableContext(400_000, '', 400_000)
     let totalTokens = 150_000
     ctx.provide('codexPreferences', {
@@ -268,7 +279,7 @@ describe('Codex compaction context capacity', () => {
   })
 
   it('returns to the model default after the live override is removed', async () => {
-    const ctx = new Context()
+    const ctx = await compactionCtx()
     const session = sessionWithDurableContext(400_000, '', 400_000)
     let totalTokens = 250_000
     ctx.provide('codexPreferences', {
@@ -298,7 +309,7 @@ describe('Codex compaction context capacity', () => {
   })
 
   it('uses an explicit override even when the adapter has no context metadata', async () => {
-    const ctx = new Context()
+    const ctx = await compactionCtx()
     const session = sessionWithDurableContext(100_000)
     const measurement = pressureMeasurement(session, 150_000)
     ctx.provide('codexPreferences', {
@@ -331,6 +342,7 @@ describe('Codex compaction context capacity', () => {
     const configPath = join(root, 'cordis.yml')
     await writeFile(configPath, [
       '- name: local-llm',
+      '- name: local-session-data',
       '- name: local-sessions',
       '- name: local-projections',
       '- name: local-token-meter',
@@ -346,6 +358,7 @@ describe('Codex compaction context capacity', () => {
       ctx.loader.builtins.include = Include
       const modules = new Map<string, unknown>([
         ['local-llm', LlmRuntime],
+        ['local-session-data', PersistedSessionDataService],
         ['local-sessions', SessionStore],
         ['local-projections', SessionProjectionRegistry],
         ['local-token-meter', TokenMeter],
@@ -381,6 +394,7 @@ describe('Codex compaction context capacity', () => {
           session,
           options: { provider: PROVIDER, model: MODEL },
         },
+        modelSelection: { provider: PROVIDER, model: MODEL },
         messages: [],
         turn: 4,
         step: 1,
@@ -395,7 +409,7 @@ describe('Codex compaction context capacity', () => {
   })
 
   it('compacts a 64k context window natively in CodexCompactionEngine without headroom failure', async () => {
-    const ctx = new Context()
+    const ctx = await compactionCtx()
     const session = sessionWithDurableContext(64_000)
     let totalTokens = 55_000
     ctx.provide('codexPreferences', { current: () => ({ contextWindow: 64_000 }) } as never)
@@ -409,7 +423,7 @@ describe('Codex compaction context capacity', () => {
   })
 
   it('bridges pre-step compaction for 64k openai-codex sessions under upstream BasicCompactionEngine', async () => {
-    const ctx = new Context()
+    const ctx = await compactionCtx()
     const session = sessionWithDurableContext(64_000)
     session.append('request/header', { header: { config: { provider: 'openai-codex', model: 'gpt-6.1-sol' } }, reason: 'initial' })
     let totalTokens = 200_000
@@ -420,7 +434,11 @@ describe('Codex compaction context capacity', () => {
     const compactRegion = vi.spyOn(upstream, 'compactRegion').mockImplementation(async () => { totalTokens = 10_000; return {} as never })
     installSmallWindowCompaction(ctx, () => ({ ...CODEX_SETTINGS_ENTRY }), new WeakMap())
 
-    await ctx.waterfall('agent/pre-step', { agent: { ctx, session }, signal: new AbortController().signal } as never, async () => undefined)
+    await ctx.waterfall('agent/pre-step', {
+      agent: { ctx, session },
+      modelSelection: { provider: 'openai-codex', model: 'gpt-6.1-sol' },
+      signal: new AbortController().signal,
+    } as never, async () => undefined)
     expect(compactRegion).toHaveBeenCalledOnce()
   })
 })

@@ -12,6 +12,7 @@ import {
   readDefaultAllowedTools,
   readDefaultDeferredTools,
   readDefaultHiddenTools,
+  readScopeRegisteredTool,
   yieldDeferredToolsOverlay,
 } from './deferred-tools.ts'
 import { computeOverlayToolPlan } from './overlay-plan.ts'
@@ -37,15 +38,27 @@ export function installOverlay(
   const tools = agent.ctx.get('tools')
   if (tools === undefined) throw new Error('codex-tool-policy: the Agent has no tools service')
   const upstream = scopeParentOf(agent)
-  for (const choice of rule.tools ?? []) {
-    if (tools.get(choice.name, agent) === undefined) {
-      throw new Error(`codex-tool-policy: unknown or unavailable source tool ${JSON.stringify(choice.name)} in explicit choice`)
+  for (const tool of [...rule.allow ?? [], ...rule.deny ?? [], ...rule.tools?.map(choice => choice.name) ?? []]) {
+    const visible = readScopeRegisteredTool(tools, tool, agent)
+    const inherited = readScopeRegisteredTool(tools, tool, upstream)
+    if (visible !== undefined && inherited !== visible) {
+      throw new Error(`codex-tool-policy: cannot restrict Agent-local tool ${JSON.stringify(tool)}`)
     }
   }
-  for (const tool of [...rule.allow ?? [], ...rule.deny ?? [], ...rule.tools?.map(choice => choice.name) ?? []]) {
-    const visible = tools.get(tool, agent)
-    if (visible !== undefined && tools.get(tool, upstream) !== visible) {
-      throw new Error(`codex-tool-policy: cannot restrict Agent-local tool ${JSON.stringify(tool)}`)
+  for (const tool of [...rule.allow ?? [], ...rule.deny ?? []]) {
+    if (readScopeRegisteredTool(tools, tool, upstream) === undefined) {
+      throw new Error(`codex-tool-policy: unknown inherited tool ${JSON.stringify(tool)}`)
+    }
+  }
+  for (const choice of rule.tools ?? []) {
+    const inherited = readScopeRegisteredTool(tools, choice.name, upstream)
+    const visible = readScopeRegisteredTool(tools, choice.name, agent)
+    if (inherited === undefined && visible === undefined) {
+      throw new Error(`codex-tool-policy: unknown or unavailable source tool ${JSON.stringify(choice.name)} in explicit choice`)
+    }
+    if (inherited !== undefined && visible === undefined
+      && (choice.action === 'codex-plan' || choice.action === 'codex-patch' || choice.action === 'defer')) {
+      throw new Error(`codex-tool-policy: cannot ${choice.action === 'defer' ? 'defer' : 'replace'} conditional source tool ${JSON.stringify(choice.name)}`)
     }
   }
 
@@ -57,25 +70,20 @@ export function installOverlay(
     ...(defaultDeferred === undefined ? {} : { deferred: defaultDeferred }),
     ...(defaultAllowed === undefined ? {} : { allowed: defaultAllowed }),
   })
-  const { mask, plan, patches, sources, deferredDefinitions, guidance } = computed
+  const { mask, plan, patches, sources, deferredDefinitions, guidance, inactiveConditionalTargets } = computed
+  if (inactiveConditionalTargets.length > 0) {
+    throw new Error(`codex-tool-policy: cannot replace conditional source tool ${JSON.stringify(inactiveConditionalTargets[0])}`)
+  }
   const disabledSections = new Set(rule.disabledPromptSections ?? [])
 
   for (const tool of sources) {
-    const definition = tools.get(tool, agent)
-    // `when` is registration-owned and cannot be copied from a ToolDefinition.
-    // Without a step toolSet, executable() rejects every conditional registration.
-    if (tools.executable(tool, agent) !== definition) {
-      throw new Error(`codex-tool-policy: cannot replace conditional source tool ${JSON.stringify(tool)}; its activation condition must not be discarded`)
-    }
-    if (tools.get(tool, upstream) !== definition) {
+    const definition = readScopeRegisteredTool(tools, tool, agent)
+    if (readScopeRegisteredTool(tools, tool, upstream) !== definition) {
       throw new Error(`codex-tool-policy: cannot replace Agent-local source tool ${JSON.stringify(tool)}`)
     }
   }
   for (const definition of deferredDefinitions) {
-    if (tools.executable(definition.name, agent) !== definition) {
-      throw new Error(`codex-tool-policy: cannot defer conditional source tool ${JSON.stringify(definition.name)}; its activation condition must not be discarded`)
-    }
-    if (tools.get(definition.name, upstream) !== definition) {
+    if (readScopeRegisteredTool(tools, definition.name, upstream) !== definition) {
       throw new Error(`codex-tool-policy: cannot defer Agent-local source tool ${JSON.stringify(definition.name)}`)
     }
   }
@@ -85,7 +93,7 @@ export function installOverlay(
     ...(deferredDefinitions.length > 0 ? [ACTIVATE_TOOLS_NAME] : []),
   ]
   for (const tool of additions) {
-    if (tools.get(tool, agent) !== undefined) {
+    if (readScopeRegisteredTool(tools, tool, agent) !== undefined) {
       throw new Error(`codex-tool-policy: replacement tool ${JSON.stringify(tool)} already exists; refusing to shadow another implementation`)
     }
   }
@@ -108,14 +116,14 @@ export function installOverlay(
     // Own registrations are exempt from restrict(). Never leave an unhidden
     // Agent-local source alongside a newly granted Codex capability.
     for (const tool of mask.deny ?? []) {
-      if (tools.get(tool, agent) !== undefined) {
+      if (readScopeRegisteredTool(tools, tool, agent) !== undefined) {
         throw new Error(`codex-tool-policy: cannot hide Agent-local tool ${JSON.stringify(tool)}`)
       }
     }
     if (sources.length > 0) {
       yield tools.restrict({ deny: sources })
       for (const tool of sources) {
-        if (tools.get(tool, agent) !== undefined) {
+        if (readScopeRegisteredTool(tools, tool, agent) !== undefined) {
           throw new Error(`codex-tool-policy: cannot hide Agent-local source tool ${JSON.stringify(tool)}`)
         }
       }

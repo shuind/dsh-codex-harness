@@ -3,15 +3,15 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, HarnessError, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, ToolSchema } from '@deepseek-ai/dsh-llm'
-import type { PtcBindingFunction, PtcJsonValue, PtcProgramFormat, PtcRunResult, PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
+import type { PtcBindingFunction, PtcJsonValue, PtcOutput, PtcProgramFormat, PtcRunResult, PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import { approveEscalation, validateEscalationArgs } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
-import type { Scoped } from '@deepseek-ai/dsh-scope'
+import type { ScopeKey, Scoped } from '@deepseek-ai/dsh-scope'
 import { projectToolSchema, RUN_CODE_NAME, TOOL_ABORTED } from '@deepseek-ai/dsh-tools'
-import type { ToolExecution, ToolExecutionInput, ToolExecutionResult, ToolRunContext, ToolsService } from '@deepseek-ai/dsh-tools'
-import { toolErrorMessage, ToolExecutionPipeline, type ScheduledToolDispatch } from '@deepseek-ai/dsh-tools/pipeline'
-import { boundProgramText, CodeRunFailedError, deepFreeze, jsonNormalizeArgs } from './program-calls.ts'
+import type { ToolDefinition, ToolExecution, ToolExecutionInput, ToolExecutionResult, ToolRunContext, ToolsService } from '@deepseek-ai/dsh-tools'
+import { ToolExecutionPipeline, type ScheduledToolDispatch } from '@deepseek-ai/dsh-tools/pipeline'
+import { boundProgramText, CodeRunFailedError, deepFreeze, jsonNormalizeArgs, toolErrorMessage } from './program-calls.ts'
 
 export interface PtcDispatchStartEventData {
   rootCallId: ToolCallId
@@ -141,6 +141,8 @@ export interface HybridDispatchHost {
   readonly maxParallelSubCalls: number
   readonly maxSubCallsPerMinute: number
   readonly isDirect: (name: string) => boolean
+  readonly getTool: (name: string, scope?: ScopeKey) => ToolDefinition | undefined
+  readonly listTools: (scope?: ScopeKey) => readonly ToolDefinition[]
 }
 
 export interface HybridRunHost extends HybridDispatchHost {
@@ -159,10 +161,13 @@ export function createHybridDispatch(
   callSignal.throwIfAborted()
   const { ctx, pipeline } = host
   const tools = ctx.tools
-  const schemas = names === undefined ? tools.schemas(exec.agent, exec.toolSet) : names.flatMap(name => {
-    const tool = tools.executable(name, exec.agent, exec.toolSet)
-    return tool === undefined ? [] : [projectToolSchema(tool, true)]
-  })
+  const definitions = names === undefined
+    ? host.listTools(exec.agent)
+    : names.flatMap(name => {
+      const tool = host.getTool(name, exec.agent)
+      return tool === undefined ? [] : [tool]
+    })
+  const schemas = definitions.map(tool => projectToolSchema(tool, true))
   const runController = new AbortController()
   const onOuterAbort = (): void => { runController.abort(callSignal.reason) }
   callSignal.addEventListener('abort', onOuterAbort, { once: true })
@@ -290,10 +295,10 @@ export function createHybridDispatch(
       name: schema.name,
       arguments: normalized.dispatched,
       ...(exec.agent === undefined ? {} : { agent: exec.agent }),
-      ...(exec.toolSet === undefined ? {} : { toolSet: exec.toolSet }),
+      ...(exec.toolStep === undefined ? {} : { toolStep: exec.toolStep }),
       schema,
       signal: runController.signal,
-      parent: exec.token,
+      parent: { token: exec.token, host: exec.host },
     }
     const outcome = await new Promise<{ isError: false; value: PtcJsonValue } | { isError: true; message: string }>((resolve, reject) => {
       let parked: (ScheduledToolDispatch & { exec: ToolRunContext }) | undefined
@@ -453,6 +458,20 @@ export async function executeHybridRunCode(
     await dispatch.close()
   }
 
+  const outputEntries: readonly PtcOutput[] = Array.isArray(result.output) ? result.output : []
+  const logsTextRaw = outputEntries
+    .filter((entry): entry is Extract<PtcOutput, { type: 'text' }> => entry.type === 'text')
+    .map(entry => entry.text)
+    .join('')
+  const logs = logsTextRaw.length === 0 ? [] : logsTextRaw.replace(/\r?\n$/u, '').split(/\r?\n/u)
+  const imageOutputs = outputEntries.filter((entry): entry is Extract<PtcOutput, { type: 'image' }> => entry.type === 'image')
+  if (imageOutputs.length > 0) {
+    exec.deferContext(createUserMessage({
+      content: imageOutputs.map(entry => ({ type: 'image' as const, attachment: entry.attachment })),
+      source: { kind: 'ptc-mode' },
+    }))
+  }
+
   if (result.error) {
     const limitError = dispatch.signal.reason instanceof ToolCallLimitExceededError ? dispatch.signal.reason : undefined
     if (result.error.kind === 'abort' && exec.signal.aborted && limitError === undefined) {
@@ -461,7 +480,7 @@ export async function executeHybridRunCode(
       error.name = 'AbortError'
       throw error
     }
-    const logsText = result.logs.length > 0 ? `\nCaptured output:\n${result.logs.join('\n')}` : ''
+    const logsText = logs.length > 0 ? `\nCaptured output:\n${logs.join('\n')}` : ''
     const sandboxText = result.sandbox === undefined ? ''
       : `\nFile sandbox: ${result.sandbox.mode}${result.sandbox.enforcement === undefined ? '' : `; enforcement: ${result.sandbox.enforcement}`}${result.sandbox.denied ? '; operation denied' : ''}.`
     const failureText = limitError === undefined || limitError.message === result.error.message
@@ -472,7 +491,7 @@ export async function executeHybridRunCode(
     throw new CodeRunFailedError(boundProgramText(message, host.outputLimit ? Math.max(1, host.outputLimit - notice.length) : 0) + notice)
   }
   return {
-    logs: result.logs,
+    logs,
     ...(result.sandbox === undefined ? {} : { sandbox: result.sandbox }),
     ...(result.value === undefined ? {} : { result: result.value }),
   }

@@ -3,18 +3,19 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import LlmRuntime, { createAssistantMessage, createUserMessage, HarnessError, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { AssistantMessage, ToolCallBlock } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import ShellExecutor from '@deepseek-ai/dsh-shell'
 import type { ShellExecRequest, ShellExecSpec, ShellExecution } from '@deepseek-ai/dsh-shell'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolsService from '@deepseek-ai/dsh-tools'
-import type { ResolvedToolSet } from '@deepseek-ai/dsh-tools'
-import * as NativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
+import * as NativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { apply as applyCodex } from '../../src/entries/index.ts'
+import { createLiveSession, mountSessionServices } from './session-helper.ts'
 
 /** A real ShellExecutor registration with deterministic process handles, NOT an OS process. */
 export class ControlledShell extends ShellExecutor {
@@ -84,16 +85,16 @@ export async function createToolHarness(options: {
   const root = await mkdtemp(join(tmpdir(), 'dsh-native-tools-'))
   const ctx = new Context()
   try {
-    await ctx.plugin(SessionStore)
+    await mountSessionServices(ctx)
     await ctx.plugin(SystemPrompt, {})
     await ctx.plugin(ToolsService)
-    await ctx.plugin(NativeExecutor)
+    await ctx.plugin(NativeRegistry)
     await ctx.plugin(LocalFileSystem, { cwd: root })
     await ctx.plugin(LlmRuntime)
     if (options.installShell === undefined) await ctx.plugin(ControlledShell, { cwd: root })
     else await options.installShell(ctx, root)
     applyCodex(ctx, { globalEnhancements: options.globalEnhancements ?? false })
-    const session = ctx.sessions.create(SessionId(`native-${randomUUID()}`), { meta: { cwd: root } })
+    const session = await createLiveSession(ctx, SessionId(`native-${randomUUID()}`), { cwd: root })
     // This owner supplies scope/session to the real dispatcher; it is not an AgentLoop driver.
     const agent = { id: session.id, session, ctx, status: 'idle', options: { provider: 'relay', model: 'gpt-5.4' } } as Agent
     session.append('turn/start', { turn: 1 })
@@ -102,11 +103,11 @@ export async function createToolHarness(options: {
     }), { surfaceOp: 'append' })
     let step = 0
     const signal = new AbortController().signal
-    const admit = () => ctx.tools.resolve({ agent, modelSelection: agent.options as { provider: string; model: string }, signal })
+    const admit = async () => ToolStep.capture(ctx.tools, agent)
     return {
       ctx, root, agent, session, signal, admit,
-      async dispatch(calls: readonly ToolCallBlock[], admitted?: ResolvedToolSet, message?: AssistantMessage) {
-        const toolSet = admitted ?? await admit()
+      async dispatch(calls: readonly ToolCallBlock[], admitted?: ToolStep, message?: AssistantMessage) {
+        const toolStep = admitted ?? await admit()
         step++
         session.append('step/start', { turn: 1, step })
         session.append('assistant/message', {
@@ -115,9 +116,8 @@ export async function createToolHarness(options: {
           stream: [],
         }, { surfaceOp: 'append' })
         try {
-          return await ctx.tools.execute({ calls, agent, signal, toolSet, log: { turn: 1, step } })
+          return await ctx.tools.execute({ calls, agent, signal, toolStep, log: { turn: 1, step } })
         } finally {
-          toolSet.dispose()
           session.append('step/end', { turn: 1, step })
         }
       },

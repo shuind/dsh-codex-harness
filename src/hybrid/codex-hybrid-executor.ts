@@ -5,13 +5,14 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import { ESCALATION_TARGETS } from '@deepseek-ai/dsh-sandbox'
+import type { ScopeKey } from '@deepseek-ai/dsh-scope'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import { defineTool, parameterSchemaSpecToJsonSchema, projectToolSchema, RUN_CODE_NAME, ToolNotFoundError } from '@deepseek-ai/dsh-tools'
-import type { ToolBatchInput, ToolBatchResult, ToolDefinition, ToolExecutor, ToolModelInput, ToolPromptSection } from '@deepseek-ai/dsh-tools'
-import { executeToolBatch, toolErrorMessage, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
+import type { ToolDefinition, ToolRegistry, ToolStep } from '@deepseek-ai/dsh-tools'
+import { ToolEntries, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import { createInspectTool } from './inspect.ts'
 import { renderHybridToolsSdk } from './hybrid-sdk.ts'
-import { CodeResetFailedError, HybridProgramCalls, renderRunCodeText } from './program-calls.ts'
+import { CodeResetFailedError, HybridProgramCalls, renderRunCodeText, toolErrorMessage } from './program-calls.ts'
 import {
   escalationGuidance,
   executeHybridRunCode,
@@ -106,9 +107,9 @@ function unwrapRuntime(runtime: PtcRuntime): PtcRuntime {
   }
 }
 
-/** Asymmetric hybrid executor: direct Codex tools on the wire + SDK batching via `run_code`. */
-export class CodexHybridExecutor implements ToolExecutor {
-  readonly sections: readonly ToolPromptSection[]
+/** Asymmetric hybrid root registry: direct Codex tools on the wire + SDK batching via `run_code`. */
+export class CodexHybridExecutor implements ToolRegistry {
+  private readonly entries = new ToolEntries('codex-hybrid-executor')
   private readonly dispatchHost: HybridDispatchHost
   private readonly config: Config
   private readonly directTools: ReadonlySet<string>
@@ -126,39 +127,25 @@ export class CodexHybridExecutor implements ToolExecutor {
     this.directTools = directTools
     this.hiddenTools = new Set(this.config.hiddenTools.map(item => item.trim()).filter(Boolean))
     this.calls = new HybridProgramCalls(ctx)
-    const tools = ctx.tools
-    this.sections = [
-      {
-        name: 'tools:hybrid',
-        order: ctx.systemPrompt.getSectionOrder('PTC_ONLY'),
-        text: this.config.compactSdk ? visibleTools => this.hybridGuidance(visibleTools) : HYBRID_INSTRUCTION,
-        interpolate: false,
-      },
-      {
-        name: 'tools:sdk',
-        order: ctx.systemPrompt.getSectionOrder('TOOLS_SDK'),
-        text: visibleTools => this.renderSdk(visibleTools),
-        interpolate: false,
-      },
-    ]
     const pipeline = new ToolExecutionPipeline(ctx, {
-      get: (name, scope, toolSet) => (
+      get: (name, scope) => (
         this.hiddenTools.has(name)
           ? undefined
           : name === RUN_CODE_NAME
             ? this.requireRunCodeTool()
-            : tools.executable(name, scope, toolSet)
+            : this.entries.get(name, scope)
       ),
-      reject: (name, nested) => {
+      reject: (exec) => {
+        const name = exec.name
         if (this.hiddenTools.has(name)) {
-          return new ToolNotFoundError(name, `\`${name}\` is hidden in this preset`)
+          return new ToolNotFoundError(name)
         }
-        if (!nested) {
+        if (exec.parent === undefined) {
           if (name === RUN_CODE_NAME || this.isDirectTool(name)) return undefined
-          return new ToolNotFoundError(name, `only callable inside \`${RUN_CODE_NAME}\` via \`await tools.${name}(...)\` in hybrid mode`)
+          return new ToolNotFoundError(name, [RUN_CODE_NAME])
         }
         if (!this.config.allowNestedDirectTools && (name === RUN_CODE_NAME || this.isDirectTool(name))) {
-          return new ToolNotFoundError(name, `call \`${name}\` directly as a tool call rather than inside \`${RUN_CODE_NAME}\``)
+          return new ToolNotFoundError(name)
         }
         return undefined
       },
@@ -169,7 +156,87 @@ export class CodexHybridExecutor implements ToolExecutor {
       maxParallelSubCalls: this.config.maxParallelSubCalls,
       maxSubCallsPerMinute: this.config.maxSubCallsPerMinute,
       isDirect: name => this.isDirectTool(name),
+      getTool: (name, scope) => this.registeredTool(name, scope),
+      listTools: scope => this.registeredTools(scope),
     }
+  }
+
+  register(tool: ToolDefinition): () => void {
+    return this.entries.register(tool)
+  }
+
+  include(registry: Pick<ToolRegistry, 'get' | 'getAll'>): () => void {
+    return this.entries.include(registry)
+  }
+
+  get(name: string, scope?: ScopeKey): ToolDefinition | undefined {
+    if (this.hiddenTools.has(name)) return undefined
+    if (name === RUN_CODE_NAME) return this.requireRunCodeTool()
+    if (!this.isDirectTool(name)) return undefined
+    return this.entries.get(name, scope)
+  }
+
+  getAll(scope?: ScopeKey): readonly ToolDefinition[] {
+    const direct = this.entries.getAll(scope).filter(
+      definition => !this.hiddenTools.has(definition.name) && this.isDirectTool(definition.name),
+    )
+    return [...direct, this.requireRunCodeTool()]
+  }
+
+  /** Resolve any non-hidden registered tool (direct or SDK-only) for this registry. */
+  registeredTool(name: string, scope?: ScopeKey): ToolDefinition | undefined {
+    if (this.hiddenTools.has(name)) return undefined
+    return this.entries.get(name, scope)
+  }
+
+  /** List all non-hidden registered tools (direct and SDK-only) for this registry. */
+  registeredTools(scope?: ScopeKey): readonly ToolDefinition[] {
+    return this.entries.resolveAll(scope).filter(definition => !this.hiddenTools.has(definition.name))
+  }
+
+  /** Whether a model step declares this registry's `run_code` entry. */
+  declaredBy(toolStep: ToolStep | undefined): boolean {
+    if (toolStep === undefined) return true
+    const entry = this.requireRunCodeTool()
+    return toolStep.declarations.some(definition => definition === entry || definition.origin === entry)
+  }
+
+  /** Mount this hybrid registry as the scope's root and register its prompt sections. */
+  mountRoot(): () => void {
+    const ctx = this.ctx
+    const dispose = ctx.effect(function* (this: CodexHybridExecutor) {
+      yield ctx.tools.setRoot(this)
+      yield ctx.systemPrompt.section({
+        name: 'tools:hybrid',
+        order: ctx.systemPrompt.getSectionOrder('PTC_ONLY'),
+        interpolate: false,
+        text: context => {
+          if (!this.declaredBy(context.toolStep)) return ''
+          const visible = this.registeredTools(context.scope)
+          return this.config.compactSdk ? this.hybridGuidance(visible) : HYBRID_INSTRUCTION
+        },
+      })
+      yield ctx.systemPrompt.section({
+        name: 'tools:sdk',
+        order: ctx.systemPrompt.getSectionOrder('TOOLS_SDK'),
+        interpolate: false,
+        text: context => {
+          if (!this.declaredBy(context.toolStep)) return ''
+          return this.renderSdk(this.registeredTools(context.scope))
+        },
+      })
+      if (typeof (ctx as Partial<Context>).on === 'function') {
+        yield ctx.on('ptc-runtime/state-lost', ({ owner }) => {
+          const agent = owner as Partial<Agent> | undefined
+          if (typeof agent?.inject !== 'function') return
+          agent.inject(createUserMessage({
+            content: [{ type: 'text', text: 'Program environment reset; retained variables cleared. Completed tool effects remain.' }],
+            source: { kind: 'ptc-mode' },
+          }))
+        })
+      }
+    }.bind(this), 'codex-hybrid: root registry')
+    return () => { void dispose() }
   }
 
   inspectTool(): ToolDefinition {
@@ -191,16 +258,7 @@ export class CodexHybridExecutor implements ToolExecutor {
     return this.directTools.has(name)
   }
 
-  describe(tools: readonly ToolDefinition[]): ToolModelInput {
-    const directSchemas = tools
-      .filter(definition => !this.hiddenTools.has(definition.name) && this.isDirectTool(definition.name))
-      .map(definition => projectToolSchema(definition, false))
-    return {
-      schemas: [...directSchemas, projectToolSchema(this.requireRunCodeTool(), false)],
-    }
-  }
-
-  private renderSdk(tools: readonly ToolDefinition[]): string {
+  renderSdk(tools: readonly ToolDefinition[]): string {
     const runtime = requirePtcRuntime(this.ctx)
     const sdkTools = tools.filter(definition =>
       !this.hiddenTools.has(definition.name)
@@ -214,10 +272,6 @@ export class CodexHybridExecutor implements ToolExecutor {
       resolveProgramFormat(runtime),
       this.config.compactSdk,
     )
-  }
-
-  execute(input: ToolBatchInput): Promise<ToolBatchResult> {
-    return executeToolBatch(input, this.dispatchHost.pipeline, () => this.config.maxParallelToolCalls)
   }
 
   async reset(agent: Agent): Promise<void> {

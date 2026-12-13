@@ -12,9 +12,6 @@ export function apply(ctx, config) {
       output: { schema: { type: 'object', properties: {}, additionalProperties: false }, render: () => [] },
       execute: async () => { throw new Error('catalog-must-not-execute-tools') },
     })
-    tools.register(definition, config.conditional?.includes(name) ? { when: () => {
-      ctx.get('catalogTestCounter').calls++
-      return true
-    } } : {})
+    tools.register(definition)
   }
 }

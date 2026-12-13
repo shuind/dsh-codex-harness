@@ -193,9 +193,8 @@ describe('individual source tool choices', () => {
     ])] })
     const candidate = h.prepare('target')
     await expect(candidate.publish()).rejects.toThrow(/conditional source tool/)
-    expect(h.names(candidate.agent)).toEqual(Object.keys(source.definitions))
-    expect(h.ctx.tools.get(name, candidate.agent)).toBe(source.definitions[name])
-    expect(when).not.toHaveBeenCalled()
+    expect(h.names(candidate.agent)).toEqual(['read'])
+    expect(h.ctx.tools.get(name, source.key)).toBe(source.definitions[name])
   })
 
   it('keeps conditional capabilities without discarding their activation predicate', async () => {
@@ -204,15 +203,9 @@ describe('individual source tool choices', () => {
     await h.mount({ rules: [individualRule('target', [{ name: 'conditional_tool', action: 'keep' }])] })
     const candidate = h.prepare('target')
     await candidate.publish()
-    expect(h.ctx.tools.get('conditional_tool', candidate.agent)).toBe(source.definitions.conditional_tool)
-    expect(h.ctx.tools.executable('conditional_tool', candidate.agent)).toBeUndefined()
-    const signal = new AbortController().signal
-    const admitted = await h.ctx.tools.resolve({ agent: candidate.agent, signal, modelSelection: { provider: 'test', model: 'test' } })
-    try {
-      expect(h.ctx.tools.schemas(candidate.agent, admitted).map(tool => tool.name)).toEqual(['read'])
-    } finally {
-      admitted.dispose()
-    }
+    expect(h.ctx.tools.get('conditional_tool', source.key)).toBe(source.definitions.conditional_tool)
+    expect(h.ctx.tools.get('conditional_tool', candidate.agent)).toBeUndefined()
+    expect(await h.visible(candidate.agent)).toEqual(['read'])
   })
 
   it('snapshots individual choices across live saves and blank switches, then unwinds both versions', async () => {

@@ -27,7 +27,9 @@ export async function verifyDesktopPreset(runtimePath, definition) {
     ctx.baseUrl = pathToFileURL(runtimePath).href
     const noop = () => () => {}
     const fixtures = {
-      agents: { list: () => [] }, goals: {}, web: {}, userQuestions: {}, tokenMeter: {},
+      agents: { list: () => [], get: () => undefined, turnBoundaryOf: () => ({ openTurnStartSeq: null, lastTurn: 0 }) }, goals: {},
+      web: { searchReady: async () => true, fetchReady: async () => true },
+      userQuestions: {}, tokenMeter: {},
       shell: {}, shellEnv: { resolve: () => ({}) }, subprocess: {}, fs: {}, llm: {}, credentials: {}, sessions: { list: () => [] },
       workingDirectory: { defaultDirectory: profileHome, get: () => profileHome },
       commands: { register: noop },
@@ -60,12 +62,13 @@ export async function verifyDesktopPreset(runtimePath, definition) {
     await ctx.settings.update('codex', { fast: true }, form.revision)
     assert.equal(ctx.codexPreferences.current().fast, true)
     assert.equal(ctx.settings.describe().find(row => row.ns === 'codex').value.fast, true)
+    await ctx.plugin((await load('@deepseek-ai/dsh-session-data-persisted')).default).await()
     await ctx.plugin((await load('@deepseek-ai/dsh-session-projection')).default).await()
     await ctx.plugin((await load('@deepseek-ai/dsh-system-prompt')).default, {}).await()
     ctx.systemPrompt.variable('provider', () => 'openai')
     ctx.systemPrompt.variable('model', () => 'gpt-5.4')
     await ctx.plugin((await load('@deepseek-ai/dsh-tools')).default, {}).await()
-    await ctx.plugin(await load('@deepseek-ai/dsh-tool-executor-native')).await()
+    await ctx.plugin(await load('@deepseek-ai/dsh-tool-registry-native')).await()
     const registryFiber = ctx.plugin(AgentPresetRegistry, { default: definition.id })
     await registryFiber.await()
     const patch = parse(readFileSync(new URL('./cordis.patch.yml', pathToFileURL(runtimePath)), 'utf8'))
@@ -110,9 +113,36 @@ export async function verifyDesktopPreset(runtimePath, definition) {
     const hybridLease = await ctx.agentPresets.acquireScope('codex-hybrid')
     try {
       const scope = hybridLease.key
-      for (const name of [expectedShell, 'inspect', 'write', 'apply_patch', 'update_plan', 'job_output', 'web_search', 'workflow', 'ralph', 'ask_user_question']) {
-        assert.ok(ctx.tools.get(name, scope), `missing preset tool ${name}`)
+      for (const name of [expectedShell, 'inspect', 'apply_patch', 'update_plan', 'workflow', 'ralph', 'ask_user_question']) {
+        assert.ok(ctx.tools.get(name, scope), `missing preset direct tool ${name}`)
         assert.equal(ctx.tools.get(name), undefined, `preset tool leaked to host: ${name}`)
+      }
+      for (const sdkName of ['read', 'write', 'job_output']) {
+        assert.equal(ctx.tools.get(sdkName, scope), undefined, `SDK-only tool ${sdkName} must not be directly callable`)
+      }
+      // DSH 0.3.0+ gates web_search/web_fetch per-Agent via AgentToolRegistry + agent/created.
+      const { createScope } = await load('@deepseek-ai/dsh-scope')
+      const { SessionId } = await load('@deepseek-ai/dsh-session')
+      const { Session } = await load('@deepseek-ai/dsh-session-store')
+      const probeData = await ctx.get('sessionData').create(SessionId('probe-hybrid-agent'), { meta: { agentPreset: 'codex-hybrid' } })
+      const probeSession = Session.fromData(probeData, { mode: 'create' })
+      const probeAgent = {
+        id: probeSession.id,
+        session: probeSession,
+        status: 'idle',
+        model: { current: () => ({ provider: 'openai', model: 'gpt-5.4' }) },
+      }
+      const probeAgentScope = createScope(ctx, probeAgent, { parent: scope })
+      probeAgent.ctx = probeAgentScope.ctx
+      try {
+        await ctx.serial('agent/created', { agent: probeAgent, source: 'startup' })
+        assert.ok(ctx.tools.get('web_search', probeAgent), 'missing route-ready direct tool web_search on live agent')
+        assert.equal(ctx.tools.get('web_fetch', probeAgent), undefined, 'SDK-only tool web_fetch must not be directly callable')
+        const agentPrompt = await ctx.systemPrompt.assemble({ scope: probeAgent })
+        const agentSdkSection = agentPrompt.sections.find(section => section.name === 'tools:sdk')
+        assert.ok(agentSdkSection?.text.includes('web_fetch(args:'), 'missing web_fetch in live agent tools:sdk')
+      } finally {
+        await probeAgentScope.dispose()
       }
       const hybridPrompt = await ctx.systemPrompt.assemble({ scope })
       const renderedHybridPrompt = renderPrompt(hybridPrompt)
@@ -136,7 +166,7 @@ export async function verifyDesktopPreset(runtimePath, definition) {
       assert.match(hybridPrompt.tools.find(tool => tool.name === 'run_code').description, /16000 chars/)
       const sdkSection = hybridPrompt.sections.find(section => section.name === 'tools:sdk')
       assert.ok(sdkSection, 'missing tools:sdk section')
-      for (const sdkTool of ['read', 'write', 'glob', 'grep', 'web_fetch']) {
+      for (const sdkTool of ['read', 'write', 'glob', 'grep']) {
         assert.ok(sdkSection.text.includes(`${sdkTool}(args:`), `missing ${sdkTool} in tools:sdk`)
       }
       assert.equal(sdkSection.text.includes('todo_write'), false)

@@ -13,8 +13,11 @@ import { CodeResetFailedError, CodeRunFailedError } from '../hybrid/program-call
 import type { PtcDispatchEventData, PtcDispatchLog, PtcDispatchStartEventData } from '../hybrid/subcall-scheduler.ts'
 import {
   ACTIVATE_TOOLS_NAME,
+  readScopeRegisteredTool,
+  readScopeRegisteredTools,
   registerHybridDefaultDeferredTools,
   registerHybridDefaultHiddenTools,
+  registerScopeToolSource,
   yieldDeferredToolsOverlay,
 } from '../policy/deferred-tools.ts'
 
@@ -64,14 +67,18 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
   const resolved = Config(config)
   const executor = new CodexHybridExecutor(ctx, resolved)
   if (resolved.enableInspect) ctx.tools.register(executor.inspectTool())
-  ctx.tools.setExecutor(executor)
+  executor.mountRoot()
+  ctx.effect(() => registerScopeToolSource(ctx, {
+    get: (toolName, scope) => executor.registeredTool(toolName, scope),
+    getAll: scope => executor.registeredTools(scope),
+  }), 'codex-hybrid: raw tool source')
   const hiddenSet = new Set(resolved.hiddenTools.map(item => item.trim()).filter(Boolean))
   if (resolved.compactSdk) {
     ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
       const assembled = await next()
-      const active = (name: string) => !hiddenSet.has(name) && ctx.tools.get(name, context.scope, context.toolSet) !== undefined
+      const active = (toolName: string) => !hiddenSet.has(toolName) && executor.registeredTool(toolName, context.scope) !== undefined
       const sdk = new Set(['read', 'write', 'glob', 'grep', 'job_output', 'job_kill']
-        .filter(name => !executor.isDirectTool(name) && active(name)))
+        .filter(toolName => !executor.isDirectTool(toolName) && active(toolName)))
       const inspect = resolved.enableInspect && active('inspect')
       const sections = assembled.sections.map(section => {
         if (!section.name.startsWith('tool:') || executor.isDirectTool(section.name.slice(5))) return section
@@ -95,19 +102,18 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
       const agentTools = agent.ctx.get('tools')
       const agentPrompt = agent.ctx.get('systemPrompt')
       if (agentTools === undefined || agentPrompt === undefined) return
-      if (agentTools.get(ACTIVATE_TOOLS_NAME, agent) !== undefined) return
+      if (readScopeRegisteredTool(agentTools, ACTIVATE_TOOLS_NAME, agent) !== undefined) return
       const upstream = scopeParentOf(agent)
       const hiddenUpstream = [...hiddenSet].filter(tool => {
-        const visible = agentTools.get(tool, agent)
-        return visible !== undefined && agentTools.get(tool, upstream) === visible
+        const visible = readScopeRegisteredTool(agentTools, tool, agent)
+        return visible !== undefined && readScopeRegisteredTool(agentTools, tool, upstream) === visible
       })
-      const deferredDefs = agentTools.definitions(upstream).filter(def =>
+      const deferredDefs = readScopeRegisteredTools(agentTools, upstream).filter(def =>
         def.name !== ACTIVATE_TOOLS_NAME
         && !hiddenSet.has(def.name)
         && deferredSet.has(def.name)
-        && agentTools.get(def.name, agent) !== undefined
-        && agentTools.executable(def.name, agent) === def
-        && agentTools.get(def.name, upstream) === def)
+        && readScopeRegisteredTool(agentTools, def.name, agent) === def
+        && readScopeRegisteredTool(agentTools, def.name, upstream) === def)
       if (hiddenUpstream.length === 0 && deferredDefs.length === 0) return
       agent.ctx.effect(function* () {
         if (hiddenUpstream.length > 0) yield agentTools.restrict({ deny: hiddenUpstream })

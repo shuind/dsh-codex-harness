@@ -33,6 +33,63 @@ type ToolsService = Context['tools']
 const HYBRID_DEFAULTS_KEY = Symbol.for('@shuind/dsh-codex-harness:hybrid-defaults:v1')
 const HYBRID_HIDDEN_KEY = Symbol.for('@shuind/dsh-codex-harness:hybrid-hidden:v1')
 const PRESET_ALLOWED_KEY = Symbol.for('@shuind/dsh-codex-harness:preset-allowed:v1')
+const SCOPE_TOOL_SOURCE_KEY = Symbol.for('@shuind/dsh-codex-harness:scope-tool-source:v1')
+
+export interface ScopeToolSource {
+  get(name: string, scope?: ScopeKey): ToolDefinition | undefined
+  getAll(scope?: ScopeKey): readonly ToolDefinition[]
+}
+
+function scopeToolSourceMap(): WeakMap<ScopeKey, ScopeToolSource> {
+  const registry = globalThis as unknown as Record<PropertyKey, unknown>
+  const existing = registry[SCOPE_TOOL_SOURCE_KEY]
+  if (existing instanceof WeakMap) return existing as WeakMap<ScopeKey, ScopeToolSource>
+  const created = new WeakMap<ScopeKey, ScopeToolSource>()
+  registry[SCOPE_TOOL_SOURCE_KEY] = created
+  return created
+}
+
+/** Register a raw registered-tool view for a scope whose root registry hides SDK-only bindings. */
+export function registerScopeToolSource(ctx: Context, source: ScopeToolSource): () => void {
+  const scope = scopeOf(ctx)
+  if (scope === undefined) return () => {}
+  const map = scopeToolSourceMap()
+  map.set(scope, source)
+  return () => {
+    if (map.get(scope) === source) map.delete(scope)
+  }
+}
+
+function findScopeToolSource(scope: ScopeKey | undefined): ScopeToolSource | undefined {
+  if (scope === undefined) return undefined
+  const map = scopeToolSourceMap()
+  for (const key of scopeChainOf(scope)) {
+    const entry = map.get(key)
+    if (entry !== undefined) return entry
+  }
+  return undefined
+}
+
+/** Read one registered tool visible to `scope`, consulting a hybrid root's full registration view when present. */
+export function readScopeRegisteredTool(
+  tools: ToolsService,
+  name: string,
+  scope?: ScopeKey,
+): ToolDefinition | undefined {
+  const source = findScopeToolSource(scope)
+  if (source !== undefined) return source.get(name, scope)
+  return tools.get(name, scope)
+}
+
+/** List all registered tools visible to `scope`, consulting a hybrid root's full registration view when present. */
+export function readScopeRegisteredTools(
+  tools: ToolsService,
+  scope?: ScopeKey,
+): readonly ToolDefinition[] {
+  const source = findScopeToolSource(scope)
+  if (source !== undefined) return source.getAll(scope)
+  return tools.getAll(scope)
+}
 
 function scopeSetMap(registryKey: symbol): WeakMap<ScopeKey, ReadonlySet<string>> {
   const registry = globalThis as unknown as Record<PropertyKey, unknown>
@@ -294,10 +351,27 @@ export function* yieldDeferredToolsOverlay(
     const touched = lastTouchTurn.get(name)
     return touched === undefined || currentTurn - touched > DEFERRED_RECENT_TURN_WINDOW
   }
+  const wrappedByName = new Map<string, ToolDefinition>()
+  const wrappedList: ToolDefinition[] = []
   for (const definition of sorted) {
     allowedDefinitions.set(definition.name, definition)
-    yield tools.register(wrapDeferredExecution(definition, touch), { when: () => activated.has(definition.name) })
+    const wrapped = wrapDeferredExecution(definition, touch)
+    wrappedByName.set(definition.name, wrapped)
+    wrappedList.push(wrapped)
   }
+  const deferredSource = {
+    get(name: string, scope?: ScopeKey): ToolDefinition | undefined {
+      const def = wrappedByName.get(name)
+      if (def === undefined) return undefined
+      return scope === undefined || activated.has(name) ? def : undefined
+    },
+    getAll(scope?: ScopeKey): readonly ToolDefinition[] {
+      if (scope === undefined) return wrappedList
+      return wrappedList.filter(def => activated.has(def.name))
+    },
+  }
+  yield tools.restrict({ deny: sorted.map(def => def.name) })
+  yield tools.include(deferredSource)
   yield tools.register(createActivateToolsDefinition(allowedDefinitions, activated, touch))
   yield systemPrompt.section({
     name: 'codex:deferred-tools',

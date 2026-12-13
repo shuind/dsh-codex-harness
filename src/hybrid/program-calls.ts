@@ -4,7 +4,10 @@ import { HarnessError } from '@deepseek-ai/dsh-llm'
 import type { PtcJsonValue } from '@deepseek-ai/dsh-ptc-runtime'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import { toolErrorMessage } from '@deepseek-ai/dsh-tools/pipeline'
+
+export function toolErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
 
 export class CodeRunFailedError extends HarnessError {
   constructor(message: string) {

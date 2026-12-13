@@ -6,7 +6,7 @@ import { createScope } from '@deepseek-ai/dsh-scope'
 import type { Scope } from '@deepseek-ai/dsh-scope'
 import type { PresetToolCatalog, PresetToolReplacement } from '../contracts/tool-policy-contract.ts'
 import { codexToolMetadata, readLegacyCapabilities } from '../policy/tool-capabilities.ts'
-import { readDefaultAllowedTools, readDefaultDeferredTools, readDefaultHiddenTools } from '../policy/deferred-tools.ts'
+import { readDefaultAllowedTools, readDefaultDeferredTools, readDefaultHiddenTools, readScopeRegisteredTools } from '../policy/deferred-tools.ts'
 
 export async function readPresetToolCatalog(ctx: Context, preset: string): Promise<PresetToolCatalog> {
   if (typeof preset !== 'string' || !preset.trim() || preset.length > 256) throw new Error('invalid-preset-id')
@@ -24,7 +24,7 @@ export async function readPresetToolCatalog(ctx: Context, preset: string): Promi
     view = createScope(ctx, key, { parent: lease.key })
     const defaultHidden = readDefaultHiddenTools(view.ctx, key)
     const defaultAllowed = readDefaultAllowedTools(view.ctx, key)
-    const definitions = tools.definitions(key).filter(tool => !defaultHidden?.has(tool.name))
+    const definitions = readScopeRegisteredTools(tools, key).filter(tool => !defaultHidden?.has(tool.name))
     const names = new Set(definitions.map(tool => tool.name))
     const defaultDeferred = readDefaultDeferredTools(view.ctx, key)
     return {
@@ -32,7 +32,8 @@ export async function readPresetToolCatalog(ctx: Context, preset: string): Promi
       registeredOnly: true,
       legacyCapabilities: readLegacyCapabilities(ctx),
       tools: definitions.map(definition => {
-        const conditional = tools.executable(definition.name, key) !== definition
+        const codexTool = codexToolMetadata(definition)
+        const conditional = codexTool !== undefined
         const replacements: PresetToolReplacement[] = []
         const action = definition.name === 'todo_write' ? 'codex-plan'
           : definition.name === 'edit' || definition.name === 'write' ? 'codex-patch' : undefined
@@ -43,7 +44,6 @@ export async function readPresetToolCatalog(ctx: Context, preset: string): Promi
           replacements.push({ action, tools: targets, available: reason === undefined,
             ...(reason === undefined ? {} : { reason }) })
         }
-        const codexTool = codexToolMetadata(definition)
         const isDefaultHidden = defaultAllowed !== undefined && !defaultAllowed.has(definition.name)
         return { name: definition.name, description: definition.description.slice(0, 300), conditional, replacements,
           ...(defaultDeferred?.has(definition.name) ? { defaultDeferred: true } : {}),

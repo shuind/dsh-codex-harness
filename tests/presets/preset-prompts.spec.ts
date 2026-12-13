@@ -4,12 +4,12 @@ import Loader, { EntryTree } from '@deepseek-ai/cordis-plugin-loader'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentPresetRegistry from '@deepseek-ai/dsh-agent-preset-registry'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
-import SessionProjections from '@deepseek-ai/dsh-session-projection'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt, { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import Tools, { defineTool } from '@deepseek-ai/dsh-tools'
-import * as NativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { createScope } from '@deepseek-ai/dsh-scope'
+import { createLiveSessionSync, mountSessionServices } from '../fixtures/session-helper.ts'
 import Core from '../../src/entries/index.ts'
 import ToolPolicy, { Config, apply as applyPolicy } from '../../src/entries/tool-policy.ts'
 import type { Config as PolicyConfig } from '../../src/entries/tool-policy.ts'
@@ -45,12 +45,11 @@ async function fixture() {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(FixtureLoader, { baseUrl: import.meta.url })
-  await ctx.plugin(SessionStore)
-  await ctx.plugin(SessionProjections)
+  await mountSessionServices(ctx)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(SystemPrompt, {})
   await ctx.plugin(Tools)
-  await ctx.plugin(NativeExecutor)
+  await ctx.plugin(NativeRegistry)
   await ctx.plugin(AgentPresetRegistry, { default: 'a' })
   const shared = { ...CODEX_SETTINGS_ENTRY, persona: 'Shared custom Persona' }
   const updates = vi.fn()
@@ -92,7 +91,7 @@ async function fixture() {
   await ctx.plugin(CodexPresetEditor)
   let next = 0
   async function prepare(id: string) {
-    const session = ctx.sessions.create(SessionId(`prompt-${++next}`), { meta: { agentPreset: id } })
+    const session = createLiveSessionSync(ctx, SessionId(`prompt-${++next}`), { agentPreset: id })
     const agent = { id: session.id, session, status: 'idle', options: { provider: 'fixture', model: 'fixture' } } as Agent
     const scope = createScope(ctx, agent)
     Object.assign(agent, { ctx: scope.ctx })
@@ -102,7 +101,10 @@ async function fixture() {
       select: (target: string) => registry.select(agent, target),
     }
   }
-  const assemble = (agent: Agent) => ctx.systemPrompt.assemble({ scope: agent, agent })
+  const assemble = async (agent: Agent) => {
+    const { sections, contexts: assembledContexts, variables, tools } = await ctx.systemPrompt.assemble({ scope: agent, agent })
+    return { sections, contexts: assembledContexts, variables, tools }
+  }
   const prefix = async (agent: Agent) => (await assemble(agent)).sections.find(section => section.name === PREFIX)?.text
   async function mount(config: PolicyConfig) {
     ctx.loader.builtins['prompt-policy'] = ToolPolicy
@@ -233,7 +235,9 @@ describe('per-Agent current-preset prompt shadows', () => {
     const changed = await h.prepare('codex'); await changed.publish()
     const result = await h.assemble(changed.agent)
     expect(result.sections.find(section => section.name === PREFIX)?.text).toBe('Current preset Persona')
-    expect(result.sections.filter(section => section.name === 'codex:base')).toEqual([{ name: 'codex:base', text: 'Current preset operating text.', interpolate: true }])
+    expect(result.sections.filter(section => section.name === 'codex:base')).toEqual([
+      expect.objectContaining({ name: 'codex:base', text: 'Current preset operating text.', interpolate: true }),
+    ])
     expect(result.sections.some(section => section.text.includes('Original Codex operating instructions.'))).toBe(false)
     h.shared.persona = 'Changed shared preference later'
     h.shared.systemPrompt = 'Changed shared operating later'
@@ -264,7 +268,9 @@ describe('per-Agent current-preset prompt shadows', () => {
     expect(await h.prefix(a.agent)).toBe('A succeeds')
     const warning = vi.spyOn(h.ctx.logger, 'warn').mockImplementation(() => {})
     await a.select('unknown')
-    expect((await h.assemble(a.agent)).sections).toEqual([{ name: 'unknown:instructions', text: 'Unknown complete instructions.' }])
+    expect((await h.assemble(a.agent)).sections).toEqual([
+      expect.objectContaining({ name: 'unknown:instructions', text: 'Unknown complete instructions.' }),
+    ])
     expect(warning).toHaveBeenCalledWith(expect.stringContaining('unsupported-preset-prompt-override'))
     await a.select('a')
     expect(await h.prefix(a.agent)).toBe('A succeeds')
@@ -285,12 +291,13 @@ describe('per-Agent current-preset prompt shadows', () => {
     expect(valid.catalog.sections.find(section => section.name === PREFIX)?.complete).toBe(true)
   })
 
-  it('rolls back prompt/tool contributions on an Agent-owned section collision', async () => {
+  it('rolls back prompt/tool contributions atomically when an Agent-local restriction fails', async () => {
     const h = await fixture()
     await h.mount({ rules: [{ ...rule('a', 'Must roll back'), deny: ['read'] }] })
     const candidate = await h.prepare('a')
     candidate.agent.ctx.get('systemPrompt')!.section({ name: PREFIX, order: 0, text: 'Agent-owned identity' })
-    await expect(candidate.publish()).rejects.toThrow(/already registered/)
+    candidate.agent.ctx.get('tools')!.register(h.read)
+    await expect(candidate.publish()).rejects.toThrow(/cannot hide Agent-local tool/)
     expect(h.ctx.tools.get('read', candidate.agent)).toBe(h.read)
     expect(await h.prefix(candidate.agent)).toBe('Agent-owned identity')
     expect(h.ctx.tools.get('update_plan', candidate.agent)).toBeUndefined()

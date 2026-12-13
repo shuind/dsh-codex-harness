@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import Tools from '@deepseek-ai/dsh-tools'
-import * as NativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import PwshLocalExecutor from '@deepseek-ai/dsh-pwsh-local'
+import { mountSessionServices } from '../fixtures/session-helper.ts'
 import {
   WIN_PWSH_UTF8_PREAMBLE,
   detectWindowsPowerShellFlavor,
@@ -29,9 +30,10 @@ describe('minimal Freehand shell wrapper', () => {
   it('registers a compact schema and executes commands with sandbox policy and escalation', async () => {
     const ctx = new Context()
     contexts.push(ctx)
+    await mountSessionServices(ctx)
     await ctx.plugin(SystemPrompt, {})
     await ctx.plugin(Tools)
-    await ctx.plugin(NativeExecutor)
+    await ctx.plugin(NativeRegistry)
 
     const executedSpecs: any[] = []
     const shell = {
@@ -93,9 +95,10 @@ describe('minimal Freehand shell wrapper', () => {
   it('omits escalation fields without a confining sandbox and fails closed if sandboxPolicy is missing', async () => {
     const ctx = new Context()
     contexts.push(ctx)
+    await mountSessionServices(ctx)
     await ctx.plugin(SystemPrompt, {})
     await ctx.plugin(Tools)
-    await ctx.plugin(NativeExecutor)
+    await ctx.plugin(NativeRegistry)
     ctx.provide('shell', { resolve: (r: any) => r, execute: vi.fn() } as never)
     registerFreehandShellTool(ctx)
     const assembled = await ctx.systemPrompt.assemble()
@@ -104,6 +107,7 @@ describe('minimal Freehand shell wrapper', () => {
 
     const ctx2 = new Context()
     contexts.push(ctx2)
+    await mountSessionServices(ctx2)
     await ctx2.plugin(SystemPrompt, {})
     await ctx2.plugin(Tools)
     ctx2.provide('shell', { sandboxMode: 'workspace-write', resolve: (r: any) => r, execute: vi.fn() } as never)
@@ -157,9 +161,10 @@ describe('minimal Freehand shell wrapper', () => {
     const ctx = new Context()
     contexts.push(ctx)
     try {
+      await mountSessionServices(ctx)
       await ctx.plugin(SystemPrompt, {})
       await ctx.plugin(Tools)
-      await ctx.plugin(NativeExecutor)
+      await ctx.plugin(NativeRegistry)
       await ctx.plugin(LocalSubprocessRuntime)
       await ctx.plugin(PwshLocalExecutor, { cwd: dir })
       registerFreehandShellTool(ctx)

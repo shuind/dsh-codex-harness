@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { CompactionId } from '@deepseek-ai/dsh-compaction'
 import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import { createAssistantMessage, createDeveloperMessage, createUserMessage, HarnessError, projectToolUpdates, ToolCallId } from '@deepseek-ai/dsh-llm'
+import { projectToolSchema } from '@deepseek-ai/dsh-tools'
+import { createLiveSessionSync } from '../fixtures/session-helper.ts'
 import { registerHybridDefaultDeferredTools } from '../../src/policy/deferred-tools.ts'
 import ToolPolicy, { apply, Config } from '../../src/entries/tool-policy.ts'
 import { effectiveToolAction } from '../../src/contracts/tool-policy-contract.ts'
@@ -156,19 +158,20 @@ describe('one snapshotted Codex capability authority', () => {
       legacyCapabilities: catalog.legacyCapabilities, ...(tool.codexTool === undefined ? {} : { codexTool: tool.codexTool }),
     }) !== 'hide' && tool.codexTool?.presetEnabled !== false).map(tool => tool.name).sort()
     expect((await h.visible(candidate.agent)).sort()).toEqual(preview)
-    expect(h.ctx.tools.get('apply_patch', candidate.agent)).toBe(source.definitions.apply_patch)
+    expect(h.ctx.tools.get('apply_patch', source.key)).toBe(source.definitions.apply_patch)
+    expect(h.ctx.tools.get('apply_patch', candidate.agent)).toBeUndefined()
   })
 
   it('still fails explicit conditional replacement atomically when the old capability was disabled', async () => {
     const h = await harness()
     h.setLegacy(disabledLegacy)
-    const source = h.preset('target', ['todo_write', 'read'], { todo_write: () => false })
+    h.preset('target', ['todo_write', 'read'], { todo_write: () => false })
     await h.mount({ rules: [individualRule('target', [
       { name: 'read', action: 'hide' }, { name: 'todo_write', action: 'codex-plan' },
     ])] })
     const candidate = h.prepare('target')
     await expect(candidate.publish()).rejects.toThrow(/conditional source tool/)
-    expect(h.names(candidate.agent)).toEqual(Object.keys(source.definitions))
+    expect(h.names(candidate.agent)).toEqual(['read'])
     expect(h.ctx.tools.get('update_plan', candidate.agent)).toBeUndefined()
   })
 })
@@ -187,10 +190,9 @@ describe('progressive deferred tool loading (deferLoading: true)', () => {
     const candidate = h.prepare('target')
     await candidate.publish()
 
-    expect(h.ctx.tools.get('workflow', candidate.agent)).toBeDefined()
+    expect(h.ctx.tools.get('workflow', candidate.agent)).toBeUndefined()
     const step1Admitted = await h.admit(candidate.agent)
-    const step1Schemas = h.ctx.tools.schemas(candidate.agent, step1Admitted)
-    step1Admitted.dispose()
+    const step1Schemas = step1Admitted.declarations.map(tool => projectToolSchema(tool, false))
     const step1Names = step1Schemas.map(tool => tool.name)
     expect(step1Names).toContain('activate_tools')
     expect(step1Names).toContain('read')
@@ -209,15 +211,14 @@ describe('progressive deferred tool loading (deferLoading: true)', () => {
     })
 
     const step2Admitted = await h.admit(candidate.agent)
-    const step2Schemas = h.ctx.tools.schemas(candidate.agent, step2Admitted)
-    step2Admitted.dispose()
+    const step2Schemas = step2Admitted.declarations.map(tool => projectToolSchema(tool, false))
     expect(step2Schemas.map(tool => tool.name)).toContain('workflow')
     expect(step2Schemas.map(tool => tool.name)).not.toContain('ralph')
 
     const prompt2 = await h.ctx.systemPrompt.assemble({ scope: candidate.agent, agent: candidate.agent })
     expect(prompt2.sections.find(section => section.name === 'codex:deferred-tools')?.text).toBe(deferredText1)
 
-    const projSession = h.ctx.sessions.create(SessionId('defer-projection-test'))
+    const projSession = createLiveSessionSync(h.ctx, SessionId('defer-projection-test'))
     const cfg = { provider: 'test', model: 'test' }
     projSession.append('turn/start', { turn: 1 })
     projSession.append('step/start', { turn: 1, step: 1 })
@@ -280,11 +281,11 @@ describe('progressive deferred tool loading (deferLoading: true)', () => {
     expect(() => apply(h.ctx, { rules: [individualRule('hybrid-defaults', [{ name: 'activate_tools', action: 'defer' }])] }))
       .toThrow(/cannot defer reserved tool/)
 
-    const condSource = h.preset('cond-defer', ['workflow', 'read'], { workflow: () => false })
+    h.preset('cond-defer', ['workflow', 'read'], { workflow: () => false })
     await h.mount({ rules: [individualRule('cond-defer', [{ name: 'workflow', action: 'defer' }])] })
     const condAgent = h.prepare('cond-defer')
     await expect(condAgent.publish()).rejects.toThrow(/conditional source tool/)
-    expect(h.names(condAgent.agent)).toEqual(Object.keys(condSource.definitions))
+    expect(h.names(condAgent.agent)).toEqual(['read'])
   })
 
   it('reclaims cold activated deferred tools after local compaction while keeping warm tools, summarizer cache, and remote compactions intact', async () => {

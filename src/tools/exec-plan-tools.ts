@@ -6,7 +6,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { registerPatchTool } from './patch-tool.ts'
 import { CODEX_SETTINGS_ENTRY, CODEX_SETTINGS_NAMESPACE, readHostSettings } from '../contracts/settings.ts'
 import type { CodexSettings } from '../contracts/settings.ts'
-import { assertCapabilityEnabled, codexToolEnabled, markCodexTool } from '../policy/tool-capabilities.ts'
+import { assertCapabilityEnabled, registerConditionalCodexTool } from '../policy/tool-capabilities.ts'
 import type { CodexCapability } from '../contracts/tool-policy-contract.ts'
 
 const UPDATE_PLAN_DESCRIPTION =
@@ -66,7 +66,7 @@ export function registerPlanTool(
     presetEnabled,
     ...(presetOverridesLegacy ? { presetOverridesLegacy: true } : {}),
   }
-  return tools.register(markCodexTool(defineTool({
+  const definition = defineTool({
     name: 'update_plan',
     description: UPDATE_PLAN_DESCRIPTION,
     parameters: {
@@ -103,7 +103,8 @@ export function registerPlanTool(
       agent.session.append('todo/write', { todos: planTodos(args) })
       return Promise.resolve({})
     },
-  }), metadata), { when: context => codexToolEnabled(ctx, context?.agent, 'update_plan', metadata, currentSettings, authority) })
+  })
+  return registerConditionalCodexTool(ctx, definition, metadata, currentSettings, authority)
 }
 
 /** Select only the plan/patch contributions; omitted plan flag means enabled, patch defaults false. */

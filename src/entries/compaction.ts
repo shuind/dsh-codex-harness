@@ -102,7 +102,10 @@ function activeContextWindow(
         : undefined)
 }
 
-const DSH_COMPACT_PROMPT_PREFIX = 'You are now acting as a compaction engine'
+const DSH_COMPACT_PROMPT_PREFIXES = [
+  'You are performing a CONTEXT CHECKPOINT COMPACTION',
+  'You are now acting as a compaction engine',
+] as const
 
 /**
  * When `/compact local` is active, neutralize DSH's exact compaction prompt
@@ -118,7 +121,7 @@ export function withExplicitLocalCompactionInstruction(options: CodexGenerateOpt
     return options
   }
   const first = last.content[0]
-  if (first === undefined || first.type !== 'text' || !first.text.startsWith(DSH_COMPACT_PROMPT_PREFIX)) {
+  if (first === undefined || first.type !== 'text' || !DSH_COMPACT_PROMPT_PREFIXES.some(prefix => first.text.startsWith(prefix))) {
     return options
   }
   const updatedLast = {

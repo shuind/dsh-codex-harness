@@ -3,7 +3,9 @@ import { Context } from '@deepseek-ai/cordis'
 import CommandRuntime from '@deepseek-ai/dsh-commands'
 import LlmRuntime, { LlmAdapter, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import type { Session } from '@deepseek-ai/dsh-session'
+import { createDetachedSession } from '../fixtures/session-helper.ts'
 import { CODEX_SETTINGS_ENTRY } from '../../src/contracts/settings.ts'
 import { apply as applyHarness } from '../../src/entries/index.ts'
 import { codexCompactionMode } from '../../src/entries/compaction.ts'
@@ -107,15 +109,15 @@ describe('Codex compact command', () => {
       serviceFor: (_agent: unknown, name: string) => name === 'compaction' ? { compactNow } : undefined,
     } as never)
 
-    const createAgent = (id: string) => {
-      const agent = { session: Session.create(SessionId(id)), ctx: undefined as unknown as Context }
+    const createAgent = async (id: string) => {
+      const agent = { session: await createDetachedSession(SessionId(id)), ctx: undefined as unknown as Context }
       const agentScope = createScope(ctx, agent, { parent: presetKey })
       agent.ctx = agentScope.ctx
       liveAgents.push(agent)
       return agent
     }
 
-    const firstAgent = createAgent('compact-shadow-1')
+    const firstAgent = await createAgent('compact-shadow-1')
     const mountGlobal = () => ctx.plugin(hostCtx => { installGlobalCompactCommand(hostCtx) })
     const fiber1 = await mountGlobal()
     const signal = new AbortController().signal
@@ -127,7 +129,7 @@ describe('Codex compact command', () => {
       result: { kind: 'success', text: 'Compacted 1 history items (~42 tokens).' },
     })
 
-    const secondAgent = createAgent('compact-shadow-2')
+    const secondAgent = await createAgent('compact-shadow-2')
     await ctx.serial('agent/created' as never, { agent: secondAgent } as never)
     await expect(ctx.commands.execute(secondAgent as never, '/compact local', [], signal)).resolves.toMatchObject({
       result: { kind: 'success', text: 'Compacted 1 history items (~42 tokens).' },
@@ -202,7 +204,7 @@ describe('Codex compact command', () => {
     await ctx.plugin(hostCtx => {
       applyHarness(hostCtx as never, { globalEnhancements: true, codexCore: false })
     })
-    const agent = { session: Session.create(SessionId('compact-local-stream')), ctx: undefined as unknown as Context }
+    const agent = { session: await createDetachedSession(SessionId('compact-local-stream')), ctx: undefined as unknown as Context }
     agent.ctx = createScope(ctx, agent).ctx
     await ctx.serial('agent/created' as never, { agent } as never)
 
@@ -266,7 +268,7 @@ describe('Codex compact command', () => {
 
   it('resolves isolated compaction and toolResultPruner via agentPresets.serviceFor in small-window bridge', async () => {
     const ctx = new Context()
-    const session = Session.create(SessionId('small-window-isolated'))
+    const session = await createDetachedSession(SessionId('small-window-isolated'))
     session.append('turn/start', { turn: 1 })
     session.append('request/header', { header: { config: { provider: 'openai-codex', model: 'gpt-6.1-sol' } }, reason: 'initial' })
     session.append('user/message', { role: 'user', content: [{ type: 'text', text: 'a' }], source: { kind: 'user' } } as never, { surfaceOp: 'append' })

@@ -14,12 +14,13 @@ import type {} from '@deepseek-ai/dsh-sandbox-policy'
 import { createAssistantMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { PtcRunRequest, PtcRunResult, PtcRunSpec } from '@deepseek-ai/dsh-ptc-runtime'
 import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
-import SessionProjections from '@deepseek-ai/dsh-session-projection'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolsService, { defineTool } from '@deepseek-ai/dsh-tools'
+import ToolsService, { defineTool, projectToolSchema } from '@deepseek-ai/dsh-tools'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import CodexHybridExecutorPlugin from '../../src/entries/hybrid-executor.ts'
 import { renderHybridToolsSdk } from '../../src/hybrid/hybrid-sdk.ts'
+import { createLiveSession, mountSessionServices } from '../fixtures/session-helper.ts'
 
 const contexts: Context[] = []
 afterEach(async () => {
@@ -43,8 +44,7 @@ function stubImageRef() {
 async function setupHybrid(config: Parameters<typeof CodexHybridExecutorPlugin.apply>[1] = {}, cwd = '/workspace') {
   const ctx = new Context()
   contexts.push(ctx)
-  await ctx.plugin(SessionStore)
-  await ctx.plugin(SessionProjections)
+  await mountSessionServices(ctx)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(SystemPrompt, {})
   await ctx.plugin(ToolsService)
@@ -76,9 +76,11 @@ async function setupHybrid(config: Parameters<typeof CodexHybridExecutorPlugin.a
       try {
         const fn = new AsyncFunction('tools', 'console', spec.program)
         const value = await fn(spec.bindings[0]!.functions, consoleStub)
-        return { logs, ...(value === undefined ? {} : { value: value as PtcRunResult['value'] }) }
+        const output = logs.length > 0 ? [{ type: 'text' as const, text: logs.join('\n') + '\n' }] : []
+        return { output, ...(value === undefined ? {} : { value: value as PtcRunResult['value'] }) }
       } catch (error: unknown) {
-        return { logs, error: { kind: 'exception', message: error instanceof Error ? error.message : String(error) } }
+        const output = logs.length > 0 ? [{ type: 'text' as const, text: logs.join('\n') + '\n' }] : []
+        return { output, error: { kind: 'exception', message: error instanceof Error ? error.message : String(error) } }
       }
     },
   } as never)
@@ -92,7 +94,7 @@ async function setupHybrid(config: Parameters<typeof CodexHybridExecutorPlugin.a
 
   async function spawnAgent() {
     const id = SessionId(`hybrid-test-${++agentSeq}`)
-    const session = ctx.sessions.create(id)
+    const session = await createLiveSession(ctx, id)
     const agent = { id, session, status: 'idle', options: { provider: 'test', model: 'test' } } as Agent
     const scoped = createScope(ctx, agent)
     bindScopeParent(agent, presetKey)
@@ -106,7 +108,7 @@ async function setupHybrid(config: Parameters<typeof CodexHybridExecutorPlugin.a
     requests: ReadonlyArray<{ name: string; args: unknown }>,
     signal = new AbortController().signal,
   ) {
-    const toolSet = await ctx.tools.resolve({ agent, signal, modelSelection: { provider: 'test', model: 'test' } })
+    const toolStep = ToolStep.capture(ctx.tools, agent)
     const calls = requests.map(request => ({
       type: 'tool-call' as const,
       id: ToolCallId(`call-hybrid-${++callSeq}`),
@@ -124,9 +126,8 @@ async function setupHybrid(config: Parameters<typeof CodexHybridExecutorPlugin.a
       stream: [],
     }, { surfaceOp: 'append' })
     try {
-      return await ctx.tools.execute({ agent, calls, signal, toolSet, log: { turn, step: 1 } })
+      return await ctx.tools.execute({ agent, calls, signal, toolStep, log: { turn, step: 1 } })
     } finally {
-      toolSet.dispose()
       agent.session.append('step/end', { turn, step: 1 })
       agent.session.append('turn/end', { turn, reason: { kind: 'completed' } })
     }
@@ -177,32 +178,24 @@ describe('CodexHybridExecutor', () => {
     const h = await setupHybrid()
     h.registerStandardTools(h.preset.ctx)
     const agent = await h.spawnAgent()
-    const toolSet = await h.ctx.tools.resolve({
-      agent,
-      signal: new AbortController().signal,
-      modelSelection: { provider: 'test', model: 'test' },
-    })
-    try {
-      const assembled = await h.ctx.systemPrompt.assemble({ scope: agent, agent, toolSet })
-      expect(assembled.tools.map(tool => tool.name)).toEqual([
-        'apply_patch',
-        'bash',
-        'run_code',
-        'update_plan',
-        'web_search',
-      ])
-      expect(assembled.tools.find(tool => tool.name === 'web_search')?.deferLoading).toBe(true)
+    const toolStep = ToolStep.capture(h.ctx.tools, agent)
+    const assembled = await h.ctx.systemPrompt.assemble({ scope: agent, agent, toolStep })
+    expect(assembled.tools.map(tool => tool.name)).toEqual([
+      'apply_patch',
+      'bash',
+      'run_code',
+      'update_plan',
+      'web_search',
+    ])
+    expect(assembled.tools.find(tool => tool.name === 'web_search')?.deferLoading).toBe(true)
 
-      expect(assembled.sections.some(section => section.name === 'tools:hybrid')).toBe(true)
-      const sdkText = assembled.sections.find(section => section.name === 'tools:sdk')!.text
-      expect(sdkText).toContain('interface ToolArgsMap')
-      expect(sdkText).toContain('interface ToolOutputMap')
-      for (const sdkTool of ['read', 'glob', 'grep', 'web_fetch']) expect(sdkText).toContain(sdkTool)
-      for (const directTool of ['apply_patch', 'bash', 'update_plan', 'run_code']) {
-        expect(sdkText).not.toContain(`  ${directTool}:`)
-      }
-    } finally {
-      toolSet.dispose()
+    expect(assembled.sections.some(section => section.name === 'tools:hybrid')).toBe(true)
+    const sdkText = assembled.sections.find(section => section.name === 'tools:sdk')!.text
+    expect(sdkText).toContain('interface ToolArgsMap')
+    expect(sdkText).toContain('interface ToolOutputMap')
+    for (const sdkTool of ['read', 'glob', 'grep', 'web_fetch']) expect(sdkText).toContain(sdkTool)
+    for (const directTool of ['apply_patch', 'bash', 'update_plan', 'run_code']) {
+      expect(sdkText).not.toContain(`  ${directTool}:`)
     }
   })
 
@@ -648,24 +641,16 @@ describe('CodexHybridExecutor', () => {
     }
 
     const agent = await h.spawnAgent()
-    const step1 = await h.ctx.tools.resolve({
-      agent,
-      signal: new AbortController().signal,
-      modelSelection: { provider: 'test', model: 'test' },
-    })
-    try {
-      const prompt1 = await h.ctx.systemPrompt.assemble({ scope: agent, agent, toolSet: step1 })
-      const wireNames1 = prompt1.tools.map(tool => tool.name)
-      expect(wireNames1).toContain('activate_tools')
-      expect(wireNames1).not.toContain('todo_write')
-      expect(wireNames1).not.toContain('workflow')
-      expect(wireNames1).not.toContain('goal')
-      expect(h.ctx.tools.definitions(agent).some(tool => tool.name === 'todo_write')).toBe(false)
-      expect(prompt1.sections.find(section => section.name === 'codex:deferred-tools')?.text)
-        .toContain('- `goal`:')
-    } finally {
-      step1.dispose()
-    }
+    const step1 = ToolStep.capture(h.ctx.tools, agent)
+    const prompt1 = await h.ctx.systemPrompt.assemble({ scope: agent, agent, toolStep: step1 })
+    const wireNames1 = prompt1.tools.map(tool => tool.name)
+    expect(wireNames1).toContain('activate_tools')
+    expect(wireNames1).not.toContain('todo_write')
+    expect(wireNames1).not.toContain('workflow')
+    expect(wireNames1).not.toContain('goal')
+    expect(h.ctx.tools.getAll(agent).some(tool => tool.name === 'todo_write')).toBe(false)
+    expect(prompt1.sections.find(section => section.name === 'codex:deferred-tools')?.text)
+      .toContain('- `goal`:')
 
     const activation = await h.runBatch(agent, [{ name: 'activate_tools', args: { names: ['workflow'] } }])
     expect(activation.results[0]!.result).toMatchObject({
@@ -673,18 +658,10 @@ describe('CodexHybridExecutor', () => {
       value: { activated: ['workflow'], alreadyActive: [], unknown: [] },
     })
 
-    const step2 = await h.ctx.tools.resolve({
-      agent,
-      signal: new AbortController().signal,
-      modelSelection: { provider: 'test', model: 'test' },
-    })
-    try {
-      const wireNames2 = h.ctx.tools.schemas(agent, step2).map(tool => tool.name)
-      expect(wireNames2).toContain('workflow')
-      expect(wireNames2).not.toContain('goal')
-    } finally {
-      step2.dispose()
-    }
+    const step2 = ToolStep.capture(h.ctx.tools, agent)
+    const wireNames2 = step2.declarations.map(tool => projectToolSchema(tool, false).name)
+    expect(wireNames2).toContain('workflow')
+    expect(wireNames2).not.toContain('goal')
   })
 
   it('documents read.limit hard cap in tools:sdk without duplicating explicit bounds', () => {

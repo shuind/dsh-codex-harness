@@ -3,14 +3,15 @@ import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
-import SessionProjections from '@deepseek-ai/dsh-session-projection'
-import { createAssistantMessage, createDeveloperMessage, createUserMessage, HarnessError, projectToolUpdates, ToolCallId } from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { createAssistantMessage, createUserMessage, HarnessError, ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolsService, { defineTool } from '@deepseek-ai/dsh-tools'
-import type { ToolDefinition, ResolvedToolSet } from '@deepseek-ai/dsh-tools'
-import * as NativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
+import * as NativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { bindScopeParent, createScope, scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
+import { createLiveSessionSync, mountSessionServices } from '../fixtures/session-helper.ts'
 import { registerHybridDefaultDeferredTools } from '../../src/policy/deferred-tools.ts'
 import ToolPolicy, { apply, Config } from '../../src/entries/tool-policy.ts'
 import type { Config as PolicyConfig, ToolAction, ToolActionRule, ToolPolicyRule } from '../../src/entries/tool-policy.ts'
@@ -44,12 +45,11 @@ export function capability(name: string): ToolDefinition {
 export async function harness() {
   const ctx = new Context()
   contexts.push(ctx)
-  await ctx.plugin(SessionStore)
-  await ctx.plugin(SessionProjections)
+  await mountSessionServices(ctx)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(SystemPrompt, {})
   await ctx.plugin(ToolsService)
-  await ctx.plugin(NativeExecutor)
+  await ctx.plugin(NativeRegistry)
   let nextId = 0
   const presets = new Map<string, { key: object; ctx: Context; definitions: Record<string, ToolDefinition> }>()
   const presetNames = new Map<object, string>()
@@ -100,7 +100,16 @@ export async function harness() {
     for (const name of names) {
       const definition = capability(name)
       definitions[name] = definition
-      scoped.ctx.get('tools')!.register(definition, conditions[name] === undefined ? {} : { when: conditions[name] })
+      const cond = conditions[name]
+      if (cond === undefined) {
+        scoped.ctx.get('tools')!.register(definition)
+      } else {
+        const isAgent = (scope: unknown): boolean => typeof scope === 'object' && scope !== null && 'session' in scope && 'ctx' in scope
+        scoped.ctx.get('tools')!.include({
+          get: (n, scope) => n === name && (!isAgent(scope) || cond() === true) ? definition : undefined,
+          getAll: (scope) => (!isAgent(scope) || cond() === true) ? [definition] : [],
+        })
+      }
     }
     const value = { key, ctx: scoped.ctx, definitions }
     presets.set(id, value)
@@ -111,7 +120,7 @@ export async function harness() {
   function prepare(presetId: string, own: ToolDefinition[] = []) {
     const parent = presets.get(presetId)!
     const id = SessionId(`tool-policy-${++nextId}`)
-    const session = ctx.sessions.create(id, { meta: { agentPreset: presetId } })
+    const session = createLiveSessionSync(ctx, id, { agentPreset: presetId })
     const agent = { id, session, status: 'idle', options: { provider: 'test', model: 'test' } } as Agent
     const scoped = createScope(ctx, agent)
     const binding = bindScopeParent(agent, parent.key)
@@ -138,31 +147,28 @@ export async function harness() {
       inject: ['tools', 'systemPrompt', 'shell', 'fs'],
       apply(coreCtx: Context) { applyCodex(coreCtx, { globalEnhancements: false, ...config }) },
     })
-    for (const definition of ctx.tools.definitions(source.key)) source.definitions[definition.name] = definition
+    for (const definition of ctx.tools.getAll(source.key)) source.definitions[definition.name] = definition
     return source
   }
-  const names = (agent: Agent) => ctx.tools.definitions(agent).map(tool => tool.name)
-  const admit = (agent: Agent) => ctx.tools.resolve({ agent, signal: new AbortController().signal,
-    modelSelection: { provider: 'test', model: 'test' } })
+  const names = (agent: Agent) => ctx.tools.getAll(agent).map(tool => tool.name)
+  const admit = async (agent: Agent) => ToolStep.capture(ctx.tools, agent)
   async function visible(agent: Agent) {
     const admitted = await admit(agent)
-    try { return ctx.tools.schemas(agent, admitted).map(tool => tool.name) }
-    finally { admitted.dispose() }
+    return admitted.declarations.map(tool => tool.name)
   }
   let calls = 0
-  async function dispatch(agent: Agent, name: string, args: unknown, admitted?: ResolvedToolSet) {
+  async function dispatch(agent: Agent, name: string, args: unknown, admitted?: ToolStep) {
     const call = { type: 'tool-call' as const, id: ToolCallId(`call-policy-${++calls}`), name, arguments: JSON.stringify(args) }
     const signal = new AbortController().signal
-    const toolSet = admitted ?? await ctx.tools.resolve({ agent, signal, modelSelection: { provider: 'test', model: 'test' } })
+    const toolStep = admitted ?? ToolStep.capture(ctx.tools, agent)
     const turn = ctx.agents.turnBoundaryOf(agent.session).lastTurn + 1
     agent.session.append('turn/start', { turn })
     agent.session.append('step/start', { turn, step: 1 })
     agent.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'Test tool policy.' }], source: { kind: 'user' } }), { surfaceOp: 'append' })
     agent.session.append('assistant/message', { turn, step: 1, message: createAssistantMessage({ content: [call], source: { provider: 'test', model: 'test' } }), stream: [] }, { surfaceOp: 'append' })
     try {
-      return await ctx.tools.execute({ agent, calls: [call], signal, toolSet, log: { turn, step: 1 } })
+      return await ctx.tools.execute({ agent, calls: [call], signal, toolStep, log: { turn, step: 1 } })
     } finally {
-      toolSet.dispose()
       agent.session.append('step/end', { turn, step: 1 })
       agent.session.append('turn/end', { turn, reason: { kind: 'completed' } })
     }
