@@ -14,8 +14,8 @@ import { requestPresetCatalog, requestPresetPrompts, requestPresetTools } from '
 
 const currentRuntime = resolve('node_modules/@deepseek-ai')
 const bundleFixtures = [
-  { name: 'current Client 0.3.0-rc.1 bundles', runtime: currentRuntime, policyServed: true },
-  { name: 'current Client 0.3.0-rc.1 bundles without policy namespace', runtime: currentRuntime, policyServed: false },
+  { name: 'current Client 0.3.0-rc.2 bundles', runtime: currentRuntime, policyServed: true },
+  { name: 'current Client 0.3.0-rc.2 bundles without policy namespace', runtime: currentRuntime, policyServed: false },
 ]
 
 describe('desktop client contracts', () => {

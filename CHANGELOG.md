@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.11 (2026-12-14)
+
+- **适配 DeepSeek Harness `0.3.0-rc.2`（同时兼容 `0.3.0-rc.1`）**：
+  - 将宿主兼容范围扩展为 `engines.dsh: >=0.3.0-rc.1 <=0.3.0-rc.2`，升级全部 `@deepseek-ai/dsh-*` 开发依赖与锁文件至 `0.3.0-rc.2`（同步补齐 `@deepseek-ai/dsh-session-projection-cache@0.3.0-rc.2` 消除 peer 告警），并更新文档与测试标注。
+
 ## 0.3.10 (2026-12-13)
 
 - **适配 DeepSeek Harness `0.3.0-rc.1`（Cordis `4.2.0` / Schemastery `3.20.0` / React `19.3.1`）**：
