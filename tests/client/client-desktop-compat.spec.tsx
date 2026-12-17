@@ -14,8 +14,8 @@ import { requestPresetCatalog, requestPresetPrompts, requestPresetTools } from '
 
 const currentRuntime = resolve('node_modules/@deepseek-ai')
 const bundleFixtures = [
-  { name: 'current Client 0.3.0-rc.2 bundles', runtime: currentRuntime, policyServed: true },
-  { name: 'current Client 0.3.0-rc.2 bundles without policy namespace', runtime: currentRuntime, policyServed: false },
+  { name: 'current Client 0.3.0-rc.4 bundles', runtime: currentRuntime, policyServed: true },
+  { name: 'current Client 0.3.0-rc.4 bundles without policy namespace', runtime: currentRuntime, policyServed: false },
 ]
 
 describe('desktop client contracts', () => {
@@ -244,6 +244,9 @@ for (const { name, runtime, policyServed } of bundleFixtures) {
               currentVersion: '0.3.2',
               latestVersion: '0.3.3',
               releaseUrl: 'https://github.com/shuind/dsh-codex-harness/releases/tag/v0.3.3',
+              dshVersion: '0.3.0-rc.4',
+              requiredDsh: '>=0.3.0-rc.1 <=0.3.0-rc.4',
+              dshCompatible: true,
             },
           }
         }
@@ -391,6 +394,7 @@ for (const { name, runtime, policyServed } of bundleFixtures) {
           useSettings={(select: (state: unknown) => unknown) => select(tabFace.hooks.settings.getSnapshot())} t={(key: string) => key} />)
         expect(updateHelpPage).toContain('data-codex-update-banner')
         expect(updateHelpPage).toContain('v0.3.3')
+        expect(updateHelpPage).toContain('0.3.0-rc.1–0.3.0-rc.4')
         expect(updateHelpPage).toContain('https://github.com/shuind/dsh-codex-harness/releases/tag/v0.3.3')
         expect(updateHelpPage).toContain('https://github.com/shuind/dsh-codex-connect')
         expect(face.hooks.settings.getSnapshot().value).not.toHaveProperty('rules')

@@ -6,15 +6,15 @@
 - 订阅搜索、生图和子代理（`codex_subagent`）能分享给所有模型(deepseek等)用。
 - **快捷控制**：输入框调上下文大小、开 Fast，`/compact` 选远程压缩或模型摘要。
 
-适配 DeepSeek Harness `0.3.0-rc.1`–`0.3.0-rc.2`。
+适配 DeepSeek Harness `0.3.0-rc.1`–`0.3.0-rc.4`。
 
 ## Codex 混合模式
 
-用 `inspect` 一次阅读多个文件区间、检索代码并展开上下文；复杂筛选交给 `run_code`。局部修改直接用 `apply_patch`，新建或整份重写用 SDK 的 `tools.write`，默认不启用 `edit`。命令走 DSH 原生 `pwsh` / `bash`，后台任务完成后自动唤醒。见[调用示例](docs/preset-library.md#codex-混合模式)。
+用 `inspect` 一次阅读多个文件区间、检索代码并展开上下文；复杂筛选交给 `run_code`（支持 DSH `0.3.0` `PtcImage` / `PtcInspectableValue`）。局部修改直接用 `apply_patch`，新建或整份重写用 SDK 的 `tools.write`，默认不启用 `edit`。命令走 DSH 原生 `pwsh` / `bash`，后台任务完成后自动唤醒；同步补齐 DSH `0.3.0` 官方预设的交付展示（`present`）、Office 文档工具（`tool-document`）、时间上下文（`time-context`）与按需延迟加载的定时任务（`schedule_*`）。开启 DSH 原生 Computer Use 时，`cua_run_code` 作为直调工具默认走延迟加载（同时隐藏约 3,300 token 的 `computer-use:dsh-cua` 长提示词，调用 `activate_tools` 后同步激活并在压缩冷回收时自动卸载）。见[调用示例](docs/preset-library.md#codex-混合模式)。
 
 ## Freehand 极简模式
 
-源自微软亚洲研究院等机构论文 [*Freehand: The Bitter Lesson Comes to Agent Harnesses*](https://arxiv.org/abs/2612.02442)（[microsoft/FreeHand](https://github.com/microsoft/FreeHand)）：去掉预设系统提示词与冗余工具，只给前沿模型一个极简 Shell（Windows `pwsh` / Linux & macOS `bash`），由模型自主决策。
+源自微软亚洲研究院等机构论文 [*Freehand: The Bitter Lesson Comes to Agent Harnesses*](https://arxiv.org/abs/2612.02442)（[microsoft/FreeHand](https://github.com/microsoft/FreeHand)）：去掉预设系统提示词与冗余工具，只给前沿模型一个极简 Shell（Windows `pwsh` / Linux & macOS `bash`），由模型自主决策。开启 DSH Computer Use 时也默认屏蔽 `cua_run_code` 与 CUA 长提示词以维持 ~200 tok 裸开销（可在设置中按预设单独启用或延迟）。
 
 本插件内置 `Freehand 极简模式` 预设（保留 DSH 原生沙箱与审批），使用 `gpt-6.2-sol`（`xhigh`）实测，**对比 Codex CLI 无损**，推荐搭配前沿强模型使用。
 

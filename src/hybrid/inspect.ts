@@ -158,7 +158,7 @@ export function createInspectTool(host: HybridDispatchHost) {
   return defineTool({
     timeoutMs: INSPECT_TIMEOUT_MS,
     name: 'inspect',
-    description: 'Batch read file ranges and/or search with surrounding lines. Overlaps merge. Returns numbered excerpts; > marks matches.',
+    description: 'Batch read/search with context; merges overlaps. Numbered lines; > marks matches.',
     parameters: {
       files: {
         type: 'array',
@@ -166,24 +166,24 @@ export function createInspectTool(host: HybridDispatchHost) {
           type: 'object', additionalProperties: false,
           properties: {
             path: { type: 'string', required: true },
-            column: { type: 'integer', description: 'Resume first line at returned column' },
-            lines: { type: 'string', description: '1-based, e.g. 3,10-40,60-90. Default 1-200. Max 16 ranges total, 2000 lines each.' },
+            column: { type: 'integer', description: 'Resume col' },
+            lines: { type: 'string', description: '1-based e.g. 3,10-40 (def 1-200; <=16 ranges, <=2000 lines/range)' },
           },
         },
       },
       search: {
         type: 'object', additionalProperties: false,
         properties: {
-          pattern: { type: 'string', required: true, description: 'ripgrep regex' },
+          pattern: { type: 'string', required: true, description: 'rg regex' },
           path: { type: 'string' },
           include: { type: 'string', description: 'One glob' },
-          context: { type: 'integer', description: 'Lines each side, 0-40 (default 3)' },
-          offset: { type: 'integer', description: 'Matches to skip' },
-          column: { type: 'integer', description: 'Resume within first match at returned column' },
-          limit: { type: 'integer', description: '1-16 (default 8)' },
+          context: { type: 'integer', description: '0-40/side (def 3)' },
+          offset: { type: 'integer', description: 'Skip matches' },
+          column: { type: 'integer', description: 'Resume col' },
+          limit: { type: 'integer', description: '1-16 (def 8)' },
         },
       },
-      maxChars: { type: 'integer', description: '512-40000, default 16000' },
+      maxChars: { type: 'integer', description: '512-40000 (def 16000)' },
     },
     output: {
       schema: { type: 'string' },

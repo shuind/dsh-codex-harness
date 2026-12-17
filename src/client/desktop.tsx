@@ -17,7 +17,7 @@ import {
   CODEX_SUBAGENT_TOOL_NAME,
 } from '../contracts/ui-contracts.ts'
 import type { CodexSubagentModelCatalog } from '../contracts/ui-contracts.ts'
-import { CODEX_CONNECT_PACKAGE_NAME, CODEX_CONNECT_REPO_URL, CODEX_HARNESS_RELEASES_URL, HarnessUpdateStore } from '../contracts/update.ts'
+import { CODEX_CONNECT_PACKAGE_NAME, CODEX_CONNECT_REPO_URL, CODEX_HARNESS_RELEASES_URL, formatHarnessDshRange, HarnessUpdateStore } from '../contracts/update.ts'
 import type { HarnessUpdateSnapshot } from '../contracts/update.ts'
 import type { PresetClientRemote } from './preset-manager.tsx'
 import {
@@ -63,6 +63,7 @@ const desktopStyles = `
 .codex-harness-settings .codex-harness-link { color:var(--dsw-alias-brand-primary); text-decoration:underline; text-underline-offset:2px; font-size:12px; }
 .codex-harness-settings .codex-harness-inline-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
 .codex-harness-settings .codex-harness-update-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin-bottom:12px; padding:8px 12px; border-radius:var(--dsw-radius-md, 8px); background:var(--dsw-alias-state-success-bg, rgba(16,163,127,0.1)); border:0.5px solid var(--dsw-alias-border-l2); font-size:12px; }
+.codex-harness-settings .codex-harness-update-bar[data-tone=warn] { background:var(--dsw-alias-state-warning-bg, rgba(181,71,8,0.1)); color:var(--dsw-alias-state-warning-primary, #b54708); }
 .codex-harness-settings button { box-sizing:border-box; min-width:0; max-width:100%; font:inherit; color:inherit; }
 .codex-harness-settings .codex-harness-btn { background:var(--dsw-alias-bg-layer-2); border:0.5px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l2)); border-radius:var(--dsw-radius-md, 8px); padding:6px 12px; font-size:12px; cursor:pointer; }
 .codex-harness-settings .codex-harness-btn:disabled { opacity:.48; cursor:default; }
@@ -89,6 +90,7 @@ const desktopStyles = `
 .codex-harness-settings .codex-harness-subagent-field select { height:28px; padding:0 8px; border:0.5px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l2)); border-radius:var(--dsw-radius-md, 8px); background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-primary); font:inherit; font-size:12px; }
 .codex-harness-settings .codex-harness-badge { font-size:11px; line-height:16px; padding:1px 7px; border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); border:0.5px solid var(--dsw-alias-border-l2); }
 .codex-harness-settings .codex-harness-badge[data-tone=ok] { background:var(--dsw-alias-state-success-bg, rgba(16,163,127,0.12)); color:var(--dsw-alias-state-success-primary, #10a37f); border-color:transparent; font-weight:500; }
+.codex-harness-settings .codex-harness-badge[data-tone=warn] { background:var(--dsw-alias-state-warning-bg, rgba(181,71,8,0.12)); color:var(--dsw-alias-state-warning-primary, #b54708); border-color:transparent; font-weight:500; }
 .codex-harness-settings .codex-harness-note { margin:0 0 12px; color:var(--dsw-alias-label-secondary); font-size:12px; line-height:1.5; }
 .codex-harness-settings input[role=switch] { appearance:none; width:34px; height:20px; border:0.5px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l2)); border-radius:16px; background:var(--dsw-alias-bg-layer-2); position:relative; cursor:pointer; flex-shrink:0; margin:0; transition:background .15s; }
 .codex-harness-settings input[role=switch]:disabled { opacity:.45; cursor:default; }
@@ -342,6 +344,8 @@ export function HelpGuideSection({ active, updateStore, updateSnapshot, t }: {
   const status = updateSnapshot?.status ?? 'idle'
   const currentVersion = updateSnapshot?.currentVersion
   const hasUpdate = status === 'update-available' && updateSnapshot?.latestVersion !== undefined
+  const requiredDshLabel = updateSnapshot?.requiredDsh === undefined ? undefined : formatHarnessDshRange(updateSnapshot.requiredDsh)
+  const incompatible = hasUpdate && updateSnapshot.dshCompatible === false && updateSnapshot.dshVersion !== undefined && requiredDshLabel !== undefined
   return <section aria-label={t('settingsHelpPage')} className="codex-harness-stack">
     {cards.map(card => <div key={card.id} className="codex-harness-card codex-harness-group" data-help-section={card.id}>
       <h4>{t(card.heading)}</h4>
@@ -358,7 +362,9 @@ export function HelpGuideSection({ active, updateStore, updateSnapshot, t }: {
       <div className="codex-harness-inline-row" style={{ marginBottom: 8 }}>
         <div className="codex-harness-cap-head">
           <span className="codex-harness-cap-title">Codex Harness{currentVersion ? ` v${currentVersion}` : ''}</span>
-          {hasUpdate && <span className="codex-harness-badge" data-tone="ok">{t('updateAvailable')} v{updateSnapshot.latestVersion}</span>}
+          {hasUpdate && <span className="codex-harness-badge" data-tone={incompatible ? 'warn' : 'ok'}>
+            {t('updateAvailable')} v{updateSnapshot.latestVersion}{requiredDshLabel ? ` (${t('updateForDsh')} ${requiredDshLabel})` : ''}
+          </span>}
           {status === 'up-to-date' && <span className="codex-harness-badge">{t('updateUpToDate')}</span>}
           {status === 'checking' && <span className="codex-harness-badge">{t('updateChecking')}</span>}
           {status === 'unavailable' && <span className="codex-harness-badge">{t('updateUnavailable')}</span>}
@@ -412,13 +418,24 @@ export function CodexSettingsTab(props: DesktopSettingsProps & { initialPage?: S
       <button type="button" aria-pressed={page === 'tools'} onClick={() => setPage('tools')}>{t('settingsToolsPage')}</button>
       <button type="button" aria-pressed={page === 'runtime'} onClick={() => setPage('runtime')}>{t('settingsRuntimePage')}</button>
       <button type="button" data-nav-align="end" aria-pressed={page === 'help'} onClick={() => setPage('help')}>
-        {hasUpdate ? <>{t('settingsHelpPage')}<span className="codex-harness-badge" data-tone="ok" style={{ marginLeft: 6 }}>{t('updateBadge')}</span></> : t('settingsHelpPage')}
+        {hasUpdate ? <>{t('settingsHelpPage')}<span className="codex-harness-badge" data-tone={updateSnapshot.dshCompatible === false && updateSnapshot.dshVersion !== undefined && updateSnapshot.requiredDsh !== undefined ? 'warn' : 'ok'} style={{ marginLeft: 6 }}>{t('updateBadge')}</span></> : t('settingsHelpPage')}
       </button>
     </nav>
-    {hasUpdate && <div className="codex-harness-update-bar" role="status" data-codex-update-banner>
-      <span>Codex Harness {t('updateAvailable')} v{updateSnapshot.latestVersion}</span>
-      {updateSnapshot.releaseUrl && <a className="codex-harness-link" href={updateSnapshot.releaseUrl} target="_blank" rel="noopener noreferrer">{t('updateOpenRelease')}</a>}
-    </div>}
+    {hasUpdate && (() => {
+      const requiredDshLabel = updateSnapshot.requiredDsh === undefined ? undefined : formatHarnessDshRange(updateSnapshot.requiredDsh)
+      const incompatible = updateSnapshot.dshCompatible === false && updateSnapshot.dshVersion !== undefined && requiredDshLabel !== undefined
+      return <div className="codex-harness-update-bar" role="status" data-codex-update-banner data-tone={incompatible ? 'warn' : undefined}>
+        <span>
+          Codex Harness {t('updateAvailable')} v{updateSnapshot.latestVersion}
+          {incompatible
+            ? ` · ${t('updateIncompatible')} (${updateSnapshot.dshVersion}, ${t('updateRequiresDsh')} DSH ${requiredDshLabel})`
+            : requiredDshLabel
+              ? ` (${t('updateForDsh')} ${requiredDshLabel})`
+              : ''}
+        </span>
+        {updateSnapshot.releaseUrl && <a className="codex-harness-link" href={updateSnapshot.releaseUrl} target="_blank" rel="noopener noreferrer">{t('updateOpenRelease')}</a>}
+      </div>
+    })()}
     {toolPolicy !== undefined && <ToolPolicySection binding={toolPolicy} presetManager={presetManager} mode={mode} gptCapabilities={gptCapabilities} toolsVersion={toolsVersion} t={t} />}
     <RuntimeSettingsEditor
       {...props}

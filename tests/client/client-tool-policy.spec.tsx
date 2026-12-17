@@ -11,6 +11,7 @@ vi.mock('react', async importOriginal => ({
   useSyncExternalStore(_subscribe: unknown, read: () => unknown) { return read() },
 }))
 import { bindToolPolicy, resolveGptCapabilities, validateToolPolicyRules, saveToolPolicy, ToolPolicySection, ToolPolicySettingsCard, toolPolicyEn, toolPolicyZh, withToolAction } from '../../src/client/tool-policy.tsx'
+import { groupOf, humanLabels } from '../../src/client/policy-locale.ts'
 import type { GptCapabilitiesState, ToolPolicyMode } from '../../src/client/tool-policy.tsx'
 import { PresetDefinitionCard } from '../../src/client/preset-manager.tsx'
 import { CodexSettingsTab, HelpGuideSection, RuntimeSettingsEditor, saveDesktopSettings } from '../../src/client/desktop.tsx'
@@ -595,5 +596,32 @@ describe('prompt overrides, runtime settings, and read-only preset definition vi
     await settle()
     tree = ui.render()
     expect(labelled(tree, 'toolPolicyPresetChoice').props.value).toBe('standard')
+  })
+
+  it('groups and labels DSH 0.3.0 CUA, document, exec-host, worktree, and session tools in EN and ZH', () => {
+    const expectedGroups: Record<string, string> = {
+      cua_run_code: 'command',
+      cua: 'command',
+      change_host: 'command',
+      list_host: 'command',
+      enter_worktree: 'command',
+      exit_worktree: 'command',
+      user_terminal_list: 'command',
+      user_terminal_read: 'command',
+      document_convert: 'file',
+      document_recalculate: 'file',
+      document_render: 'file',
+      session_send_message: 'collab',
+      cordis_inspect: 'other',
+      list_session: 'other',
+      list_workspace: 'other',
+    }
+    for (const [name, group] of Object.entries(expectedGroups)) {
+      expect(groupOf({ name, description: name, conditional: false, replacements: [] })).toBe(group)
+      const labelKey = humanLabels[name as keyof typeof humanLabels]
+      expect(labelKey, `missing humanLabel for ${name}`).toBeDefined()
+      expect(toolPolicyEn[labelKey].length).toBeGreaterThan(0)
+      expect(toolPolicyZh[labelKey].length).toBeGreaterThan(0)
+    }
   })
 })

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.12 (2026-12-18)
+
+- **适配 DeepSeek Harness `0.3.0-rc.3` / `0.3.0-rc.4`（兼容 `0.3.0-rc.1`–`0.3.0-rc.4`）**：
+  - 将宿主兼容范围扩展为 `engines.dsh: >=0.3.0-rc.1 <=0.3.0-rc.4`，全部 `@deepseek-ai/dsh-*` 开发依赖与锁文件升级至 `0.3.0-rc.4`，`@deepseek-ai/cordis` 对齐 `4.2.1`、`@deepseek-ai/cordis-plugin-group` / `include` / `loader` 对齐 `1.2.1`，同步更新文档与测试标注。
+  - 新增 `src/policy/agent-tool-filter.ts`（`FilteredNativeToolRegistry`、`AgentOwnToolFilter`）与 `tests/policy/cua-policy.spec.ts`，适配 `0.3.0-rc.3` 默认启用的 Computer Use（CUA）：支持在 `Codex 混合模式` 默认延迟 `cua_run_code`、在 `Freehand` 默认隐藏并在未激活/隐藏时抑制 `computer-use:dsh-cua` 系统提示词段。
+- **更新横幅与说明页展示适配的 DSH 版本范围**：
+  - `checkForHarnessUpdate` 新增本机 DSH 版本探测（`readInstalledDshVersion`）及远程 `engines.dsh` 拉取（优先 npm 版本元数据，回退 GitHub raw `package.json`）与 SemVer 范围校验。
+  - 设置页顶部更新横幅与「说明」页版本徽章在发现新版本时展示格式化后的适配 DSH 范围（如 `0.3.0-rc.1–0.3.0-rc.4`），不兼容时切换为警告样式并提示当前与所需 DSH 版本。
+- **Codex 混合模式与工具策略优化**：
+  - `codex-hybrid` 预设移除默认 Persona 前缀，接入 `time-context`、`tool-schedule`、`tool-present` 与 `tool-document`（可选 peer），并将 `schedule_*` 与 `cua_run_code` 加入 `deferredTools`。
+  - 精简 `pwsh` 与 `run_code` / 常用内置工具提示词段（通过内容哈希校验仅替换原生文案），并在 `run_code` 子调用调度中支持 `PtcImage` 与 `PtcInspectableValue` 包装。
+  - `codex-tool-policy` 在显式预设覆盖被拒绝时自动回退至该预设的默认基线。
+
 ## 0.3.11 (2026-12-14)
 
 - **适配 DeepSeek Harness `0.3.0-rc.2`（同时兼容 `0.3.0-rc.1`）**：

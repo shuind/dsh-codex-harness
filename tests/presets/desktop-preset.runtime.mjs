@@ -30,11 +30,12 @@ export async function verifyDesktopPreset(runtimePath, definition) {
       agents: { list: () => [], get: () => undefined, turnBoundaryOf: () => ({ openTurnStartSeq: null, lastTurn: 0 }) }, goals: {},
       web: { searchReady: async () => true, fetchReady: async () => true },
       userQuestions: {}, tokenMeter: {},
-      shell: {}, shellEnv: { resolve: () => ({}) }, subprocess: {}, fs: {}, llm: {}, credentials: {}, sessions: { list: () => [] },
+      shell: {}, shellEnv: { resolve: () => ({}) }, subprocess: {}, fs: { sandboxMode: 'workspace-write' }, llm: {}, credentials: {}, sessions: { list: () => [] },
       workingDirectory: { defaultDirectory: profileHome, get: () => profileHome },
       commands: { register: noop },
       subagentModelSelection: { current: () => ({ enabled: false, allowedModels: [] }) },
       jobs: { attachController: noop, events: { subscribe: noop } },
+      schedule: { deliveryLimits: () => ({ newSessionIntervalSeconds: 60 }), list: async () => [], get: async () => undefined },
       subagents: { getProvider: () => undefined, resolveMaxDepth: () => undefined },
       ptcRuntime: { language: 'typescript' }, sandboxPolicy: {},
       skills: { registerProvider: noop },
@@ -95,9 +96,14 @@ export async function verifyDesktopPreset(runtimePath, definition) {
     assert.equal(hybridTools.preset, 'codex-hybrid')
     assert.equal(hybridTools.registeredOnly, true)
     assert.equal(hybridTools.tools.some(row => row.name === 'todo_write'), false, 'todo_write must be hidden in codex-hybrid')
-    for (const deferred of ['create_goal', 'get_goal', 'ralph', 'update_goal', 'workflow']) {
+    for (const deferred of [
+      'create_goal', 'get_goal', 'ralph',
+      'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view',
+      'update_goal', 'workflow',
+    ]) {
       assert.equal(hybridTools.tools.find(row => row.name === deferred)?.defaultDeferred, true, `expected defaultDeferred on ${deferred}`)
     }
+    assert.ok(hybridTools.tools.some(row => row.name === 'present'), 'missing present deliverable tool in codex-hybrid')
     const expectedShell = process.platform === 'win32' ? 'pwsh' : 'bash'
     assert.equal(hybridTools.tools.find(row => row.name === expectedShell)?.defaultDeferred, undefined)
     assert.equal(hybridTools.tools.find(row => row.name === 'apply_patch')?.conditional, true)
@@ -108,12 +114,12 @@ export async function verifyDesktopPreset(runtimePath, definition) {
     assert.equal(ctx.agents.list().length, 0, 'inventory must not create an Agent')
     const document = await editor.read('codex-hybrid')
     assert.equal(document.id, 'codex-hybrid')
-    assert.ok(document.composition.includes('You are Codex'))
+    assert.equal(document.composition.includes('You are Codex'), false)
 
     const hybridLease = await ctx.agentPresets.acquireScope('codex-hybrid')
     try {
       const scope = hybridLease.key
-      for (const name of [expectedShell, 'inspect', 'apply_patch', 'update_plan', 'workflow', 'ralph', 'ask_user_question']) {
+      for (const name of [expectedShell, 'inspect', 'apply_patch', 'update_plan', 'present', 'workflow', 'ralph', 'ask_user_question']) {
         assert.ok(ctx.tools.get(name, scope), `missing preset direct tool ${name}`)
         assert.equal(ctx.tools.get(name), undefined, `preset tool leaked to host: ${name}`)
       }
@@ -146,7 +152,7 @@ export async function verifyDesktopPreset(runtimePath, definition) {
       }
       const hybridPrompt = await ctx.systemPrompt.assemble({ scope })
       const renderedHybridPrompt = renderPrompt(hybridPrompt)
-      assert.ok(renderedHybridPrompt.includes('You are Codex, a coding agent based on the gpt-5.4 model.'))
+      assert.equal(renderedHybridPrompt.includes('You are Codex'), false)
       const hybridToolNames = hybridPrompt.tools.map(tool => tool.name)
       for (const direct of ['run_code', expectedShell, 'inspect', 'apply_patch', 'update_plan']) {
         assert.ok(hybridToolNames.includes(direct), `missing hybrid wire tool ${direct}`)
@@ -155,7 +161,7 @@ export async function verifyDesktopPreset(runtimePath, definition) {
         assert.equal(hybridToolNames.includes(excluded), false, `excluded tool leaked onto wire: ${excluded}`)
       }
       assert.ok(hybridPrompt.sections.some(section => section.name === 'codex:base' && section.text.includes('No restrictions.')))
-      assert.ok(hybridPrompt.sections.some(section => section.text.includes('You are Codex')))
+      assert.equal(hybridPrompt.sections.find(section => section.name === 'deployment:persona-prefix')?.text, '')
       assert.equal(hybridPrompt.sections.find(section => section.name === 'deployment:persona-suffix')?.text, '')
       assert.ok(hybridPrompt.sections.some(section => section.name === 'tools:hybrid'))
       assert.doesNotMatch(renderedHybridPrompt, /Use the (read|grep|glob) tool/)

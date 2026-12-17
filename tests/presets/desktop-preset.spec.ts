@@ -30,7 +30,7 @@ describe('Desktop Codex hybrid preset', () => {
     expect(rows.find(row => row.id === 'codex-tools')?.config)
       .toEqual({ globalEnhancements: false, codexCore: true })
     expect(rows.find(row => row.id === 'persona')?.config).toMatchObject({
-      prefix: expect.stringContaining('You are Codex'), includeRuntimeContext: true,
+      prefix: '', includeRuntimeContext: true,
     })
     expect(rows.find(row => row.id === 'tool-bash')?.disabled)
       .toEqual({ __jsExpr: "process.platform === 'win32'" })
@@ -45,7 +45,19 @@ describe('Desktop Codex hybrid preset', () => {
     expect(rows.find(row => row.name === '@shuind/dsh-codex-harness/hybrid-executor')?.config).toEqual({
       enableInspect: true, compactSdk: true, maxRunCodeOutputChars: 16000,
       hiddenTools: ['todo_write'],
-      deferredTools: ['create_goal', 'get_goal', 'ralph', 'subagent_fork', 'update_goal', 'workflow'],
+      deferredTools: [
+        'create_goal',
+        'cua_run_code',
+        'get_goal',
+        'ralph',
+        'schedule_create',
+        'schedule_edit',
+        'schedule_list',
+        'schedule_view',
+        'subagent_fork',
+        'update_goal',
+        'workflow',
+      ],
     })
     expect(rows.find(row => row.id === 'compaction-basic')?.config)
       .toEqual({ thresholdRatio: 0.9 })
@@ -58,9 +70,10 @@ describe('Desktop Codex hybrid preset', () => {
     expect(rows.find(row => row.id === 'plan-mode')?.config)
       .toMatchObject({ section: expect.stringContaining('Make exit_plan_mode the only and final tool call') })
     expect(rows.map(row => row.id)).toEqual(expect.arrayContaining([
-      'codex-jobs', 'codex-web-search', 'tool-fs', 'hybrid-executor', 'tool-bash', 'tool-pwsh',
+      'time-context', 'codex-jobs', 'tool-schedule', 'codex-web-search', 'tool-fs', 'hybrid-executor', 'tool-bash', 'tool-pwsh',
       'compaction-basic', 'command-compact', 'tool-skill', 'tool-goal', 'tool-subagent',
       'tool-subagent-fork', 'tool-subagent-control', 'tool-workflow', 'tool-ralph', 'tool-ask-user', 'tool-todo',
+      'present', 'tool-document',
     ]))
   })
 

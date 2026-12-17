@@ -1,8 +1,12 @@
 /** Concurrent/exclusive nested subcall queue and `run_code` execution runtime for hybrid mode. */
+import { createHash } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createUserMessage, HarnessError, ToolCallId } from '@deepseek-ai/dsh-llm'
+import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
+import type {} from '@deepseek-ai/dsh-fs'
+import { createUserMessage, HarnessError, resolveImageAttachmentAccess, ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, ToolSchema } from '@deepseek-ai/dsh-llm'
+import { PtcImage, PtcInspectableValue } from '@deepseek-ai/dsh-ptc-runtime'
 import type { PtcBindingFunction, PtcJsonValue, PtcOutput, PtcProgramFormat, PtcRunResult, PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import { approveEscalation, validateEscalationArgs } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
@@ -103,13 +107,39 @@ export function resolveProgramFormat(runtime: PtcRuntime): PtcProgramFormat {
   return runtime.programFormat ?? 'function-body'
 }
 
-export function escalationGuidance(mode: PtcRuntime['sandboxMode']): string {
-  return mode === undefined ? ''
+const STOCK_TS_REPL_INSTRUCTIONS_SHA256 = '82e306eee53602fd2e4c189ce63d700490c23e7605ce52fc92f6f9fb1b554856'
+const COMPACT_TS_REPL_INSTRUCTIONS =
+  'TS REPL (erasable syntax; no enum/namespace; advisory types). Top-level decls & await OK; no top-level return. '
+  + 'Output via inspect(...values), not console. Write file contents as a quoted line array joined with "\\n" (not huge template literals); String.raw only for short regex/backslashes. '
+  + 'Strict mode (use globalThis for globals); no eval/Function/require/module (use await import; relative imports resolve from first cwd, fs/process.cwd() follow current). '
+  + 'Top-level bindings copy by value across calls (objects stay shared); reuse or re-declare, not both; no var in blocks; closures keep captured bindings; failed decl keeps prior value. '
+  + 'fs follows launch sandbox; process.env starts empty. Restart/sandbox change/crash clears state (history will not restore; prior effects stay); escalations use a fresh discarded env. '
+  + 'Await tools, cleanup, and child processes before end (unfinished reject; post-end output discarded).'
+
+function compactExecutionInstructions(instructions: string | undefined): string {
+  if (!instructions) return ''
+  const digest = createHash('sha256').update(instructions).digest('hex')
+  return digest === STOCK_TS_REPL_INSTRUCTIONS_SHA256 ? COMPACT_TS_REPL_INSTRUCTIONS : instructions
+}
+
+export function escalationGuidance(mode: PtcRuntime['sandboxMode'], compact = false): string {
+  if (mode === undefined) return ''
+  return compact
+    ? ' Escalation approves the whole program once after denial; nested tools keep their policies; inspect prior effects before retrying.'
     : ' A sandbox escalation approves this complete program for one execution only. Nested tools retain their own policies and approvals. Request wider access only after evidence of a denial. Earlier effects may already have completed: inspect them before explicitly retrying.'
 }
 
-export function resolveRunCodeDescription(runtime: SupportedPtcRuntime): string {
+export function resolveRunCodeDescription(runtime: SupportedPtcRuntime, compact = false): string {
   const langLabel = runtime.language === 'python' ? 'Python' : 'TypeScript'
+  if (compact) {
+    const formatNote = runtime.language === 'typescript' && resolveProgramFormat(runtime) === 'function-body'
+      ? ' (async TS function body; top-level await/return OK)'
+      : ''
+    const extra = compactExecutionInstructions(runtime.executionInstructions)
+    return `Run a ${langLabel} program${formatNote} against \`tools:sdk\` via \`await tools.name(args)\`. Keep wire tools outside; images attach after run; starts in session cwd.`
+      + (extra ? ` ${extra}` : '')
+      + escalationGuidance(runtime.sandboxMode, true)
+  }
   const formatNote = runtime.language === 'typescript' && resolveProgramFormat(runtime) === 'function-body'
     ? 'the BODY of an async TypeScript function (erasable syntax only; top-level `await` and `return` work)'
     : `the ${langLabel} program to execute`
@@ -151,16 +181,80 @@ export interface HybridRunHost extends HybridDispatchHost {
   readonly unwrapRuntime: (runtime: PtcRuntime) => PtcRuntime
 }
 
+/** Replace `{ type: 'image', attachment }` entries matching finalized result images with `PtcImage`. */
+function mapImageEntries(
+  value: unknown,
+  replace: (attachmentId: string) => PtcImage | undefined,
+): unknown {
+  if (value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) {
+    const items = value.map(item => mapImageEntries(item, replace))
+    return items.some((item, index) => item !== value[index]) ? items : value
+  }
+  const record = value as Record<string, unknown>
+  const attachment = record.attachment
+  if (
+    record.type === 'image'
+    && attachment !== null
+    && typeof attachment === 'object'
+    && !Array.isArray(attachment)
+    && typeof (attachment as { attachmentId?: unknown }).attachmentId === 'string'
+  ) {
+    const replaced = replace((attachment as { attachmentId: string }).attachmentId)
+    if (replaced !== undefined) return replaced
+  }
+  const entries = Object.entries(record)
+  const mapped = entries.map(([key, item]) => [key, mapImageEntries(item, replace)] as const)
+  return mapped.some(([, item], index) => item !== entries[index]?.[1]) ? Object.fromEntries(mapped) : value
+}
+
+function substituteProgramImages(
+  value: unknown,
+  images: readonly Extract<ContentBlock, { type: 'image' }>[],
+  createImage: (ref: ImageAttachmentRef) => PtcImage | undefined,
+): PtcJsonValue | undefined {
+  const refs = new Map<string, ImageAttachmentRef>(
+    images.map(block => [String(block.attachment.attachmentId), block.attachment]),
+  )
+  const substituted = new Set<string>()
+  const unreadable = new Set<string>()
+  const result = mapImageEntries(value, attachmentId => {
+    const ref = refs.get(attachmentId)
+    if (ref === undefined) return undefined
+    const programImage = createImage(ref)
+    if (programImage === undefined) unreadable.add(attachmentId)
+    else substituted.add(attachmentId)
+    return programImage
+  })
+  return unreadable.size === 0 && substituted.size === refs.size ? (result as PtcJsonValue) : undefined
+}
+
+export interface HybridDispatchOptions {
+  /** Wrap image-bearing results in `PtcImage` and text-only objects in `PtcInspectableValue` (for `run_code`). */
+  readonly wrapProgramValues?: boolean
+}
+
 /** Shared nested execution: same step admission, policy pipeline, queue and logs for inspect and run_code. */
 export function createHybridDispatch(
   host: HybridDispatchHost,
   exec: ToolRunContext,
   callSignal: AbortSignal,
   names?: readonly string[],
+  options: HybridDispatchOptions = {},
 ) {
   callSignal.throwIfAborted()
   const { ctx, pipeline } = host
+  const wrapProgramValues = options.wrapProgramValues === true
   const tools = ctx.tools
+  const readableImage = (ref: ImageAttachmentRef): PtcImage | undefined => {
+    const attachments = exec.agent?.ctx.get('attachments') ?? ctx.get('attachments')
+    const fs = exec.agent?.ctx.get('fs') ?? ctx.get('fs')
+    if (attachments === undefined || fs === undefined || typeof fs.processPathFromHostPath !== 'function') {
+      return undefined
+    }
+    const access = resolveImageAttachmentAccess(attachments, hostPath => fs.processPathFromHostPath(hostPath), ref)
+    return access === undefined ? undefined : new PtcImage(access.readonlyPath, ref)
+  }
   const definitions = names === undefined
     ? host.listTools(exec.agent)
     : names.flatMap(name => {
@@ -277,7 +371,7 @@ export function createHybridDispatch(
 
   const runOver = (): boolean => closed || runController.signal.aborted || callSignal.aborted
 
-  const binding = (schema: Readonly<ToolSchema>): PtcBindingFunction => async (rawBindingArgs: unknown): Promise<PtcJsonValue> => {
+  const runBinding = (schema: Readonly<ToolSchema>) => async (rawBindingArgs: unknown): Promise<PtcJsonValue> => {
     if (runOver()) {
       throw new Error(`${exec.name} is over (${String(runController.signal.reason)}); cannot start ${schema.name}`)
     }
@@ -287,6 +381,7 @@ export function createHybridDispatch(
       runController.abort(limitError)
       throw limitError
     }
+    const usesProgramImage = wrapProgramValues && (schema.name === 'read_image' || schema.name === 'cua')
     const normalized = jsonNormalizeArgs(rawBindingArgs)
     const subCallId = ToolCallId(`${exec.callId}:ptc:${subSeq++}`)
     const input: ToolExecutionInput = {
@@ -300,12 +395,34 @@ export function createHybridDispatch(
       signal: runController.signal,
       parent: { token: exec.token, host: exec.host },
     }
-    const outcome = await new Promise<{ isError: false; value: PtcJsonValue } | { isError: true; message: string }>((resolve, reject) => {
+    const outcome = await new Promise<
+      | {
+        isError: false
+        value: PtcJsonValue
+        content: ContentBlock[]
+        programValue?: PtcJsonValue
+        imageRemoved: boolean
+        imagesCount: number
+      }
+      | { isError: true; message: string }
+    >((resolve, reject) => {
       let parked: (ScheduledToolDispatch & { exec: ToolRunContext }) | undefined
-      const settle = (result: ToolExecutionResult): void => {
+      const settle = (
+        result: ToolExecutionResult,
+        imageRemoved: boolean,
+        imagesCount: number,
+        programValue?: PtcJsonValue,
+      ): void => {
         resolve(result.isError
           ? { isError: true, message: result.error.message }
-          : { isError: false, value: result.value as PtcJsonValue })
+          : {
+            isError: false,
+            value: result.value as PtcJsonValue,
+            content: result.content,
+            ...(programValue === undefined ? {} : { programValue }),
+            imageRemoved,
+            imagesCount,
+          })
         if (exec.agent === undefined) return
         const agent = exec.agent
         const task = (async () => {
@@ -351,12 +468,32 @@ export function createHybridDispatch(
         async commit(): Promise<void> {
           if (parked === undefined) return
           const result = await pipeline.complete(parked.exec, parked)
-          if (!result.isError && result.content.some(block => block.type === 'image')) {
-            exec.deferContext(createUserMessage({ content: result.content, source: { kind: 'ptc-mode' } }))
+          const images = result.content.filter(
+            (block): block is Extract<ContentBlock, { type: 'image' }> => block.type === 'image',
+          )
+          let programValue: PtcJsonValue | undefined
+          if (!result.isError && images.length > 0) {
+            if (usesProgramImage && images.length === 1) {
+              try {
+                programValue = readableImage(images[0]!.attachment)
+              } catch (error) {
+                ctx.logger.warn(`codex-hybrid: ${schema.name} image stays in model context: ${toolErrorMessage(error)}`)
+              }
+            } else if (wrapProgramValues && !usesProgramImage) {
+              try {
+                programValue = substituteProgramImages(result.value, images, readableImage)
+              } catch (error) {
+                ctx.logger.warn(`codex-hybrid: ${schema.name} result images stay in model context: ${toolErrorMessage(error)}`)
+              }
+            }
+            if (programValue === undefined) {
+              exec.deferContext(createUserMessage({ content: result.content, source: { kind: 'ptc-mode' } }))
+            }
           }
           for (const context of result.additionalContexts ?? []) exec.deferContext(context)
           if (result.concludesTurn) exec.concludeTurn()
-          settle(result)
+          const hadInitialImage = parked.result.content.some(block => block.type === 'image')
+          settle(result, hadInitialImage && images.length === 0, images.length, programValue)
           while (logWork.size > host.maxParallelSubCalls) await Promise.race(logWork)
         },
       })
@@ -367,7 +504,45 @@ export function createHybridDispatch(
       throw new Error(`${exec.name} is over (${String(runController.signal.reason)}); ${schema.name} result discarded`)
     }
     if (outcome.isError) throw new Error(outcome.message)
+    if (usesProgramImage) {
+      if (outcome.programValue !== undefined) return outcome.programValue
+      if (outcome.imageRemoved) {
+        const text = outcome.content
+          .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
+          .map(block => block.text)
+          .join('\n')
+        throw new Error(`Image output was removed by a tool output policy.\n${text}`)
+      }
+      if (schema.name === 'read_image' && outcome.imagesCount !== 1 || outcome.imagesCount > 1) {
+        throw new Error('Image-producing tools must return exactly one image')
+      }
+    }
+    if (outcome.programValue !== undefined) return outcome.programValue
+    if (
+      wrapProgramValues
+      && outcome.value !== null
+      && typeof outcome.value === 'object'
+      && outcome.content.length > 0
+      && outcome.content.every((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
+    ) {
+      return new PtcInspectableValue(
+        outcome.value as PtcJsonValue[] | { [key: string]: PtcJsonValue },
+        outcome.content.map(block => block.text).join('\n'),
+      )
+    }
     return outcome.value
+  }
+
+  const binding = (schema: Readonly<ToolSchema>): PtcBindingFunction => {
+    const execute = runBinding(schema)
+    return (rawBindingArgs: unknown, signal?: AbortSignal): Promise<PtcJsonValue> => {
+      if (signal === undefined) return execute(rawBindingArgs)
+      const onAbort = (): void => { runController.abort(signal.reason) }
+      signal.addEventListener('abort', onAbort, { once: true })
+      return execute(rawBindingArgs).finally(() => {
+        signal.removeEventListener('abort', onAbort)
+      })
+    }
   }
 
   // A native composite awaits its children. Reject queued work on cancellation
@@ -427,7 +602,7 @@ export async function executeHybridRunCode(
     policy = { ...standingPolicy, mode: approvedMode }
   }
   const cwd = await resolveWorkingDirectory(ctx, { ...exec, signal: callSignal })
-  const dispatch = createHybridDispatch(host, exec, callSignal)
+  const dispatch = createHybridDispatch(host, exec, callSignal, undefined, { wrapProgramValues: true })
   let result: PtcRunResult
   try {
     if (exec.agent !== undefined && typeof runtime.release === 'function') {

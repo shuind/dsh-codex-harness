@@ -124,6 +124,31 @@ describe('read-only preset tool inventory', () => {
     expect(presetToolCatalogSchema.safeParse(result).success).toBe(true)
   })
 
+  it('exposes cua_run_code with preset defaults when Computer Use is enabled and omits it when disabled', async () => {
+    const h = await registryFixture()
+    await h.registry.register({
+      id: 'hybrid-like',
+      plugins: [{ name: h.module, config: { names: ['pwsh', 'read'], defaultDeferred: ['cua_run_code'] } }],
+    })
+    // Disabled: no synthetic cua_run_code entry.
+    expect((await readPresetToolCatalog(h.ctx, 'hybrid-like')).tools.some(row => row.name === 'cua_run_code')).toBe(false)
+
+    // Enabled: cua_run_code appears with defaultDeferred on hybrid-like, normal on first, omitted on raw ptc preset.
+    h.ctx.provide('cuaEnabled', true as never)
+    const hybrid = await readPresetToolCatalog(h.ctx, 'hybrid-like')
+    expect(hybrid.tools.find(row => row.name === 'cua_run_code')).toMatchObject({
+      name: 'cua_run_code',
+      conditional: false,
+      defaultDeferred: true,
+    })
+    const standard = await readPresetToolCatalog(h.ctx, 'first')
+    const stdCua = standard.tools.find(row => row.name === 'cua_run_code')
+    expect(stdCua).toBeDefined()
+    expect(stdCua?.defaultDeferred).toBeUndefined()
+    expect(stdCua?.defaultHidden).toBeUndefined()
+    expect(presetToolCatalogSchema.safeParse(hybrid).success).toBe(true)
+  })
+
   it('publishes the same strict tools endpoint in the Host and Client contracts', () => {
     const host = TYPERT.invocations.find(row => row.method === 'tools')!
     const client = clientContract.descriptors.find(row => row.method === 'tools')!

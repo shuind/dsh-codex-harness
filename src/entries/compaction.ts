@@ -176,7 +176,7 @@ function withDurableContextCapacity(
  */
 export default class CodexCompactionEngine extends BasicCompactionEngine {
   static override inject = BasicCompactionEngine.inject
-  static override Config = BasicCompactionEngine.Config
+  static override Config: typeof BasicCompactionEngine.Config = BasicCompactionEngine.Config
 
   readonly codexSmallWindowReady = true
   private readonly activeSession: AsyncLocalStorage<Session>

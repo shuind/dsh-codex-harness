@@ -8,6 +8,27 @@ import type {} from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import {
+  CUA_TOOL_NAMES,
+  installCuaPromptSuppression,
+  registerAgentOwnToolFilter,
+} from './agent-tool-filter.ts'
+
+export interface DeferredToolDescriptor {
+  readonly name: string
+  readonly description: string
+}
+
+export interface DeferredToolsOverlayOptions {
+  /** Dynamic Agent-own tools (e.g. `cua_run_code`) deferred via `AgentOwnToolFilter`. */
+  readonly agentOwnDeferred?: readonly DeferredToolDescriptor[]
+  /** Exact tool names hidden via `AgentOwnToolFilter`. */
+  readonly agentOwnHidden?: ReadonlySet<string>
+  /** Default allowlist for Agent-own tools (e.g. Freehand's `bash`/`pwsh`). */
+  readonly agentOwnAllowedOnly?: ReadonlySet<string>
+  /** Explicit tool names admitted past `agentOwnAllowedOnly`. */
+  readonly agentOwnExplicitlyAdmitted?: ReadonlySet<string>
+}
 
 export const ACTIVATE_TOOLS_NAME = 'activate_tools'
 export const CODEX_HYBRID_DEFAULTS_SERVICE = 'codexHybridDefaults' as const
@@ -191,7 +212,7 @@ export function readDefaultAllowedTools(
   return readScopedToolSet(ctx, PRESET_ALLOWED_KEY, 'allowedTools', scope)
 }
 
-const MAX_SUMMARY_CHARS = 140
+const MAX_SUMMARY_CHARS = 72
 
 /** Collapse a tool description to a single-line summary capped for prompt stability. */
 export function summarizeToolDescription(description: string): string {
@@ -204,11 +225,20 @@ export function summarizeToolDescription(description: string): string {
   return `${sentence.slice(0, MAX_SUMMARY_CHARS - 3).trimEnd()}...`
 }
 
+const DEFERRED_TOOL_PROMPT_SECTIONS: ReadonlyArray<readonly [section: string, tools: readonly string[]]> = [
+  ['tool:goal', ['create_goal', 'get_goal', 'update_goal', 'goal']],
+  ['tool:workflow', ['workflow']],
+  ['tool:ralph', ['ralph']],
+  ['tool:web_search', ['web_search']],
+  ['tool:web_fetch', ['web_fetch']],
+  ['tool:subagent', ['subagent', 'subagent_fork', 'codex_subagent']],
+]
+
 /** Deterministic catalog guidance naming every deferred tool for `activate_tools`. */
-export function buildDeferredToolsGuidance(definitions: readonly ToolDefinition[]): string {
+export function buildDeferredToolsGuidance(definitions: readonly DeferredToolDescriptor[]): string {
   const sorted = [...definitions].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
   const lines = [
-    `Deferred tools are omitted until activated. Call \`${ACTIVATE_TOOLS_NAME}\` with exact names to enable them on the next model step (do not call a deferred tool in the same step):`,
+    `Deferred tools (call \`${ACTIVATE_TOOLS_NAME}\` by exact name; usable next step):`,
     ...sorted.map(def => `- \`${def.name}\`: ${summarizeToolDescription(def.description)}`),
   ]
   return lines.join('\n')
@@ -247,20 +277,20 @@ function wrapDeferredExecution(
 
 /** Build the per-Agent `activate_tools` capability that flips `when` admission on next step. */
 export function createActivateToolsDefinition(
-  allowedDefinitions: ReadonlyMap<string, ToolDefinition>,
+  allowedDefinitions: ReadonlyMap<string, unknown> | ReadonlySet<string>,
   activated: Set<string>,
   onTouch?: (name: string) => void,
 ): ToolDefinition {
   const availableNames = [...allowedDefinitions.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
   return defineTool({
     name: ACTIVATE_TOOLS_NAME,
-    description: 'Activate deferred tools by name so their schemas become callable on the next model step.',
+    description: 'Activate deferred tools by name for the next step.',
     parameters: {
       names: {
         type: 'array',
         required: true,
         items: { type: 'string' },
-        description: 'Exact deferred tool names to activate (1-32).',
+        description: 'Exact tool names (1-32).',
       },
     },
     isConcurrencySafe: () => true,
@@ -335,11 +365,18 @@ export function* yieldDeferredToolsOverlay(
   systemPrompt: SystemPromptService,
   definitions: readonly ToolDefinition[],
   agent?: Pick<Agent, 'ctx' | 'session'>,
+  options: DeferredToolsOverlayOptions = {},
 ): Generator<() => void, void, unknown> {
   const sorted = [...definitions].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-  if (sorted.length === 0) return
+  const inheritedNames = new Set(sorted.map(def => def.name))
+  const agentOwnSorted = [...(options.agentOwnDeferred ?? [])]
+    .filter(item => !inheritedNames.has(item.name))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  const allDescriptors: DeferredToolDescriptor[] = [...sorted, ...agentOwnSorted]
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  if (allDescriptors.length === 0) return
   const activated = new Set<string>()
-  const allowedDefinitions = new Map<string, ToolDefinition>()
+  const allowedNames = new Set<string>(allDescriptors.map(item => item.name))
   let currentTurn = typeof (agent?.ctx as Partial<Context> | undefined)?.get === 'function'
     ? (agent!.ctx.get('agents')?.turnBoundaryOf(agent!.session).lastTurn ?? 0)
     : 0
@@ -351,34 +388,75 @@ export function* yieldDeferredToolsOverlay(
     const touched = lastTouchTurn.get(name)
     return touched === undefined || currentTurn - touched > DEFERRED_RECENT_TURN_WINDOW
   }
-  const wrappedByName = new Map<string, ToolDefinition>()
-  const wrappedList: ToolDefinition[] = []
-  for (const definition of sorted) {
-    allowedDefinitions.set(definition.name, definition)
-    const wrapped = wrapDeferredExecution(definition, touch)
-    wrappedByName.set(definition.name, wrapped)
-    wrappedList.push(wrapped)
+  if (sorted.length > 0) {
+    const wrappedByName = new Map<string, ToolDefinition>()
+    const wrappedList: ToolDefinition[] = []
+    for (const definition of sorted) {
+      const wrapped = wrapDeferredExecution(definition, touch)
+      wrappedByName.set(definition.name, wrapped)
+      wrappedList.push(wrapped)
+    }
+    const deferredSource = {
+      get(name: string, scope?: ScopeKey): ToolDefinition | undefined {
+        const def = wrappedByName.get(name)
+        if (def === undefined) return undefined
+        return scope === undefined || activated.has(name) ? def : undefined
+      },
+      getAll(scope?: ScopeKey): readonly ToolDefinition[] {
+        if (scope === undefined) return wrappedList
+        return wrappedList.filter(def => activated.has(def.name))
+      },
+    }
+    yield tools.restrict({ deny: sorted.map(def => def.name) })
+    yield tools.include(deferredSource)
   }
-  const deferredSource = {
-    get(name: string, scope?: ScopeKey): ToolDefinition | undefined {
-      const def = wrappedByName.get(name)
-      if (def === undefined) return undefined
-      return scope === undefined || activated.has(name) ? def : undefined
-    },
-    getAll(scope?: ScopeKey): readonly ToolDefinition[] {
-      if (scope === undefined) return wrappedList
-      return wrappedList.filter(def => activated.has(def.name))
-    },
+  const agentOwnDeferredNames = new Set(agentOwnSorted.map(item => item.name))
+  const needsAgentOwnFilter = agent !== undefined && (
+    agentOwnDeferredNames.size > 0
+    || (options.agentOwnHidden?.size ?? 0) > 0
+    || options.agentOwnAllowedOnly !== undefined
+  )
+  if (needsAgentOwnFilter) {
+    const explicitlyAdmitted = new Set<string>(options.agentOwnExplicitlyAdmitted ?? [])
+    explicitlyAdmitted.add(ACTIVATE_TOOLS_NAME)
+    yield registerAgentOwnToolFilter(agent, {
+      ...(options.agentOwnHidden === undefined ? {} : { hidden: options.agentOwnHidden }),
+      ...(options.agentOwnAllowedOnly === undefined ? {} : { allowedOnly: options.agentOwnAllowedOnly }),
+      explicitlyAdmitted,
+      ...(agentOwnDeferredNames.size === 0 ? {} : { deferred: agentOwnDeferredNames, activated, onTouch: touch }),
+    })
   }
-  yield tools.restrict({ deny: sorted.map(def => def.name) })
-  yield tools.include(deferredSource)
-  yield tools.register(createActivateToolsDefinition(allowedDefinitions, activated, touch))
+  yield tools.register(createActivateToolsDefinition(allowedNames, activated, touch))
   yield systemPrompt.section({
     name: 'codex:deferred-tools',
     order: 1018,
     interpolate: false,
-    text: buildDeferredToolsGuidance(sorted),
+    text: buildDeferredToolsGuidance(allDescriptors),
   })
+  const deferredCuaNames = allDescriptors.map(item => item.name).filter(name => CUA_TOOL_NAMES.has(name))
+  if (agent !== undefined && deferredCuaNames.length > 0) {
+    yield installCuaPromptSuppression(agent.ctx, () => deferredCuaNames.every(name => !activated.has(name)))
+  }
+  const deferredPromptGroups = DEFERRED_TOOL_PROMPT_SECTIONS
+    .map(([section, groupTools]) => [section, groupTools, groupTools.filter(name => allowedNames.has(name))] as const)
+    .filter(([, , deferredInGroup]) => deferredInGroup.length > 0)
+  if (agent !== undefined && deferredPromptGroups.length > 0 && typeof (agent.ctx as Partial<Context>).on === 'function') {
+    yield agent.ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
+      const assembled = await next()
+      if (context.codexPresetPromptProbe === true) return assembled
+      const suppressed = new Set<string>()
+      for (const [section, groupTools, deferredInGroup] of deferredPromptGroups) {
+        if (deferredInGroup.some(name => activated.has(name))) continue
+        const hasOtherActive = groupTools.some(name => !allowedNames.has(name) && readScopeRegisteredTool(tools, name, agent) !== undefined)
+        if (!hasOtherActive) suppressed.add(section)
+      }
+      if (suppressed.size === 0 || !assembled.sections.some(section => suppressed.has(section.name))) return assembled
+      return {
+        ...assembled,
+        sections: assembled.sections.filter(section => !suppressed.has(section.name)),
+      }
+    }, { prepend: true })
+  }
   if (agent !== undefined && typeof (agent.ctx as Partial<Context>).on === 'function') {
     let pending: PendingDeferredCompaction | undefined
     yield agent.ctx.on('session/event', (session, event) => {

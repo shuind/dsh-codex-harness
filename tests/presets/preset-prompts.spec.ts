@@ -514,4 +514,18 @@ describe('per-Agent current-preset prompt shadows', () => {
     const restoredFreehand = await h.assemble(agentFreehand.agent)
     expect(restoredFreehand.contexts.some(c => c.name === 'working-directory:current')).toBe(true)
   })
+
+  it('previews deferred cua_run_code inside codex:deferred-tools when Computer Use is enabled and deferred by rule', async () => {
+    const h = await fixture()
+    h.ctx.provide('cuaEnabled', true as never)
+    vi.spyOn(h.ctx.get('settings')!, 'describe').mockReturnValue([
+      { ns: 'codex-tool-policy', value: { rules: [{ preset: 'a', replacePlan: false, tools: [{ name: 'cua_run_code', action: 'defer' }] }] } },
+    ] as never)
+
+    const catalog = await readPresetPromptCatalog(h.ctx, 'a')
+    const deferred = catalog.sections.find(s => s.name === 'codex:deferred-tools')
+    expect(deferred).toBeDefined()
+    expect(deferred?.source).toBe('overlay')
+    expect(deferred?.text).toContain('- `cua_run_code`:')
+  })
 })

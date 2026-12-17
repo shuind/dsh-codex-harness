@@ -6,17 +6,25 @@ import { createScope } from '@deepseek-ai/dsh-scope'
 import type { Scope, ScopeKey } from '@deepseek-ai/dsh-scope'
 import { PERSONA_PREFIX_SECTION, PERSONA_SUFFIX_SECTION } from '@deepseek-ai/dsh-system-prompt'
 import type { PromptAssembly, PromptSection } from '@deepseek-ai/dsh-system-prompt'
-import type {} from '@deepseek-ai/dsh-tools'
+import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
 import { isMap, isScalar, isSeq, parseDocument, YAMLMap } from 'yaml'
 import { readHostSettings } from '../contracts/settings.ts'
 import type { ToolPolicyRule } from '../contracts/tool-policy-contract.ts'
 import type { PresetPromptCatalog, PresetPromptEntry, PresetPromptName, PresetPromptOverride } from '../contracts/ui-contracts.ts'
+import {
+  CUA_PROMPT_SECTION_NAME,
+  CUA_TOOL_NAMES,
+  expectedAgentOwnCuaTool,
+  fallbackCuaToolDescription,
+  hasFilterAwareRoot,
+} from '../policy/agent-tool-filter.ts'
 import {
   buildDeferredToolsGuidance,
   createActivateToolsDefinition,
   readDefaultAllowedTools,
   readDefaultDeferredTools,
   readDefaultHiddenTools,
+  readScopeRegisteredTool,
 } from '../policy/deferred-tools.ts'
 import { computeOverlayToolPlan } from '../policy/overlay-plan.ts'
 import { resolveRules } from '../policy/rule-resolver.ts'
@@ -212,15 +220,26 @@ async function previewWithOverlay(
     ? { preset, replacePlan: false, replacePatch: false }
     : undefined)
   if (rule === undefined) return { assembly: baseline, overlaySections }
+  const isForeignPtcRoot = !hasFilterAwareRoot(viewKey) && tools.get(RUN_CODE_NAME, leaseKey) !== undefined
+  const expectedCua = isForeignPtcRoot ? undefined : expectedAgentOwnCuaTool(ctx, preset)
+  const agentOwnDynamicTools = expectedCua !== undefined
+    && readScopeRegisteredTool(tools, expectedCua, leaseKey) === undefined
+    ? [{ name: expectedCua, description: fallbackCuaToolDescription(expectedCua) }]
+    : []
   const plan = computeOverlayToolPlan(tools, viewKey, leaseKey, rule, readLegacyCapabilities(ctx), {
     ...(defaultHidden === undefined ? {} : { hidden: defaultHidden }),
     ...(defaultDeferred === undefined ? {} : { deferred: defaultDeferred }),
     ...(defaultAllowed === undefined ? {} : { allowed: defaultAllowed }),
+    ...(agentOwnDynamicTools.length === 0 ? {} : { agentOwnDynamicTools }),
   })
+  const allDeferred = [...plan.deferredDefinitions, ...plan.agentOwnDeferred]
+  const suppressCuaInPreview = plan.suppressCuaPrompt
+    || plan.agentOwnDeferred.some(item => CUA_TOOL_NAMES.has(item.name))
   const hasToolOverlay = plan.mask.allow !== undefined
     || (plan.mask.deny?.length ?? 0) > 0
     || plan.sources.length > 0
-    || plan.deferredDefinitions.length > 0
+    || allDeferred.length > 0
+    || suppressCuaInPreview
   if (!hasToolOverlay) return { assembly: baseline, overlaySections }
 
   const previewKey = {}
@@ -243,20 +262,23 @@ async function previewWithOverlay(
       previewPrompt.section({ name: 'codex:tool-policy', order: 1015, text: plan.guidance })
       overlaySections.add('codex:tool-policy')
     }
-    if (plan.deferredDefinitions.length > 0) {
-      const allowedMap = new Map(plan.deferredDefinitions.map(def => [def.name, def]))
+    if (allDeferred.length > 0) {
+      const allowedNames = new Set(allDeferred.map(def => def.name))
       if (previewTools.get('activate_tools', previewKey) === undefined) {
-        try { previewTools.register(createActivateToolsDefinition(allowedMap, new Set())) } catch { /* ignore */ }
+        try { previewTools.register(createActivateToolsDefinition(allowedNames, new Set())) } catch { /* ignore */ }
       }
       previewPrompt.section({
         name: 'codex:deferred-tools',
         order: 1018,
         interpolate: false,
-        text: buildDeferredToolsGuidance(plan.deferredDefinitions),
+        text: buildDeferredToolsGuidance(allDeferred),
       })
       overlaySections.add('codex:deferred-tools')
     }
-    const assembly = await prompt.assemble({ scope: previewKey })
+    const rawAssembly = await prompt.assemble({ scope: previewKey })
+    const assembly = suppressCuaInPreview
+      ? { ...rawAssembly, sections: rawAssembly.sections.filter(section => section.name !== CUA_PROMPT_SECTION_NAME) }
+      : rawAssembly
     return { assembly, overlaySections }
   } catch {
     return { assembly: baseline, overlaySections: new Set<string>() }
@@ -375,9 +397,10 @@ async function runProbePresetPrompts(
       }
       if (row.text.trim().length === 0) continue
       const isOverlay = overlaySections.has(row.name)
+      const label = row.name === CUA_PROMPT_SECTION_NAME ? 'Computer Use (CUA)' : row.name
       sections.push({
         name: row.name,
-        label: row.name,
+        label,
         text: row.text.slice(0, 1_000_000),
         editable: false,
         kind: 'section',

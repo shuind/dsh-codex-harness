@@ -12,7 +12,8 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
 import { createAssistantMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
-import type { PtcRunRequest, PtcRunResult, PtcRunSpec } from '@deepseek-ai/dsh-ptc-runtime'
+import { PtcImage, PtcInspectableValue } from '@deepseek-ai/dsh-ptc-runtime'
+import type { PtcOutput, PtcRunRequest, PtcRunResult, PtcRunSpec } from '@deepseek-ai/dsh-ptc-runtime'
 import { bindScopeParent, createScope } from '@deepseek-ai/dsh-scope'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -67,19 +68,41 @@ async function setupHybrid(config: Parameters<typeof CodexHybridExecutorPlugin.a
       timeoutMs: req.timeoutMs === undefined ? 60_000 : req.timeoutMs,
     }),
     run: async (spec: PtcRunSpec): Promise<PtcRunResult> => {
-      const logs: string[] = []
+      const output: PtcOutput[] = []
+      const inspectText = new WeakMap<object, string>()
       const consoleStub = {
         log: (...parts: unknown[]) => {
-          logs.push(parts.map(part => typeof part === 'string' ? part : JSON.stringify(part)).join(' '))
+          output.push({ type: 'text', text: `${parts.map(part => typeof part === 'string' ? part : JSON.stringify(part)).join(' ')}\n` })
         },
       }
+      const inspectStub = (...values: unknown[]) => {
+        for (const item of values) {
+          if (item instanceof PtcImage) {
+            output.push({ type: 'image', attachment: item.attachment })
+          } else if (item !== null && typeof item === 'object' && inspectText.has(item)) {
+            const text = inspectText.get(item)!
+            if (text.length > 0) output.push({ type: 'text', text: `${text}\n` })
+          } else {
+            output.push({ type: 'text', text: `${typeof item === 'string' ? item : JSON.stringify(item)}\n` })
+          }
+        }
+      }
+      const wrappedFunctions: Record<string, (args: unknown) => Promise<unknown>> = {}
+      for (const [name, fn] of Object.entries(spec.bindings[0]!.functions)) {
+        wrappedFunctions[name] = async (args: unknown) => {
+          const resolved = await fn(args)
+          if (resolved instanceof PtcInspectableValue) {
+            inspectText.set(resolved.value, resolved.text)
+            return resolved.value
+          }
+          return resolved
+        }
+      }
       try {
-        const fn = new AsyncFunction('tools', 'console', spec.program)
-        const value = await fn(spec.bindings[0]!.functions, consoleStub)
-        const output = logs.length > 0 ? [{ type: 'text' as const, text: logs.join('\n') + '\n' }] : []
+        const fn = new AsyncFunction('tools', 'console', 'inspect', spec.program)
+        const value = await fn(wrappedFunctions, consoleStub, inspectStub)
         return { output, ...(value === undefined ? {} : { value: value as PtcRunResult['value'] }) }
       } catch (error: unknown) {
-        const output = logs.length > 0 ? [{ type: 'text' as const, text: logs.join('\n') + '\n' }] : []
         return { output, error: { kind: 'exception', message: error instanceof Error ? error.message : String(error) } }
       }
     },
@@ -451,6 +474,137 @@ describe('CodexHybridExecutor', () => {
     expect(sdk).toContain('Promise<{path?:string}>')
   })
 
+  it('compacts stock sandboxed write and subagent tools while preserving types and constraints', () => {
+    const sdk = renderHybridToolsSdk([
+      {
+        name: 'write',
+        description: 'Create or fully replace a UTF-8 text file.',
+        parameters: {
+          type: 'object',
+          required: ['content', 'file_path'],
+          properties: {
+            content: { type: 'string', description: 'Full UTF-8 text content to write.' },
+            file_path: { type: 'string', description: 'Path to write.' },
+            justification: { type: 'string', description: 'Required with sandbox_permissions.' },
+            sandbox_permissions: { type: 'string', enum: ['workspace-write', 'danger-full-access'] },
+          },
+        },
+        output: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['after', 'before', 'operation', 'path'],
+          properties: {
+            after: { type: 'string' },
+            before: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+            operation: { type: 'string', enum: ['create', 'update'] },
+            path: { type: 'string' },
+          },
+        },
+      },
+      {
+        name: 'subagent',
+        description: 'Delegate a self-contained task to a subagent (a separate agent that works in its own context).',
+        parameters: {
+          type: 'object',
+          required: ['description', 'prompt'],
+          properties: {
+            description: { type: 'string' },
+            model: { type: 'string' },
+            name: { type: 'string' },
+            prompt: { type: 'string' },
+            provider: { type: 'string' },
+            reasoning_effort: { type: 'string' },
+          },
+        },
+        output: { type: 'object', additionalProperties: false, required: ['kind', 'name'], properties: { kind: { type: 'string', const: 'activation' }, name: { type: 'string' } } },
+      },
+      {
+        name: 'subagent_fork',
+        description: 'Delegate a task to a subagent that inherits this conversation.',
+        parameters: {
+          type: 'object',
+          required: ['description', 'prompt'],
+          properties: { description: { type: 'string' }, name: { type: 'string' }, prompt: { type: 'string' } },
+        },
+        output: { type: 'object', additionalProperties: false, required: ['kind', 'name'], properties: { kind: { type: 'string', const: 'activation' }, name: { type: 'string' } } },
+      },
+      {
+        name: 'codex_subagent',
+        description: 'Delegate a self-contained task to an isolated subagent powered by the configured Codex subscription model (openai-codex).',
+        parameters: {
+          type: 'object',
+          required: ['description', 'prompt'],
+          properties: { cwd: { type: 'string' }, description: { type: 'string' }, name: { type: 'string' }, prompt: { type: 'string' } },
+        },
+        output: { type: 'object', additionalProperties: false, required: ['kind', 'name'], properties: { kind: { type: 'string', const: 'activation' }, name: { type: 'string' } } },
+      },
+    ], 'typescript', 'repl' as never, true)
+    expect(sdk).toContain('write(args: {file_path:string,content:string,justification?:string,sandbox_permissions?:"workspace-write" | "danger-full-access"})')
+    expect(sdk).toContain('only to retry a denied call; asks approval')
+    expect(sdk).toContain('subagent(args: {description:string,model?:string,name?:string,prompt:string,provider?:string,reasoning_effort?:string})')
+    expect(sdk).toContain('model needs provider; reasoning_effort needs both')
+    expect(sdk).toContain('subagent_fork(args: {description:string,name?:string,prompt:string})')
+    expect(sdk).toContain('codex_subagent(args: {cwd?:string,description:string,name?:string,prompt:string})')
+    expect(sdk).not.toContain('type JsonValue =')
+    expect(sdk).not.toContain('[key: string]')
+  })
+
+  it('aligns run_code code param, tools:hybrid, and stock @-file-reference prompt under REPL runtime', async () => {
+    const h = await setupHybrid({ enableInspect: true, compactSdk: true })
+    ;(h.ctx.get('ptcRuntime') as { programFormat?: string }).programFormat = 'repl'
+    h.registerStandardTools(h.preset.ctx)
+    h.preset.ctx.get('tools')!.register(defineTool({
+      name: 'write',
+      description: 'Create or fully replace a UTF-8 text file.',
+      parameters: { file_path: { type: 'string', required: true }, content: { type: 'string', required: true } },
+      output: { schema: { type: 'object', additionalProperties: false, properties: { path: { type: 'string' } } }, render: () => [{ type: 'text', text: '' }] },
+      execute: async () => ({ path: 'a.ts' }),
+    }))
+    const prompt = h.preset.ctx.get('systemPrompt')!
+    prompt.section({
+      name: 'file-reference',
+      order: 20,
+      text: 'Tokens prefixed with @ are paths the user explicitly referenced. Relative paths resolve from the workspace root; absolute paths identify files or directories on the host. A trailing slash marks a directory: list it when its contents matter. Anything else is a file: use the read tool when its contents are needed, and do not claim to have inspected it before reading. @"..." quotes a path containing spaces.',
+    })
+    const agent = await h.spawnAgent()
+    const runCode = agent.ctx.get('tools')!.get('run_code', agent)!
+    const codeParam = (runCode.parameters as { properties: { code: { description: string } } }).properties.code
+    expect(codeParam.description).not.toContain('return')
+    const assembled = await prompt.assemble({ scope: agent })
+    expect(assembled.sections.find(section => section.name === 'tools:hybrid')?.text).toContain('Emit just path/operation.')
+    const fileRef = assembled.sections.find(section => section.name === 'file-reference')?.text ?? ''
+    expect(fileRef).toContain('via `inspect` (files) or SDK `tools.read`')
+    expect(fileRef).not.toContain('use the read tool')
+  })
+
+  it('compacts stock pwsh wire schema with stable identity while leaving custom pwsh untouched', async () => {
+    const h = await setupHybrid({ enableInspect: true, compactSdk: true })
+    const tools = h.preset.ctx.get('tools')!
+    const stockPwsh = defineTool({
+      name: 'pwsh',
+      description: 'Execute a PowerShell command (`pwsh -Command`) and return its stdout/stderr. ConstrainedLanguage extra details.',
+      parameters: {
+        description: { type: 'string', required: true, description: 'Long UI summary description with many examples.' },
+        command: { type: 'string', required: true, description: 'The PowerShell command to execute.' },
+        sandbox_permissions: { type: 'string', enum: ['workspace-write', 'danger-full-access'], description: 'Long sandbox desc.' },
+        justification: { type: 'string', description: 'Long justification desc.' },
+      },
+      output: { schema: { type: 'object', additionalProperties: false, properties: {} }, render: () => [] },
+      execute: async () => ({}),
+    })
+    tools.register(stockPwsh)
+    const agent = await h.spawnAgent()
+    const g1 = agent.ctx.get('tools')!.get('pwsh', agent)!
+    const g2 = agent.ctx.get('tools')!.getAll(agent).find(t => t.name === 'pwsh')!
+    expect(g1).toBe(g2)
+    expect(g1.origin).toBe(stockPwsh)
+    expect(g1.description).toContain('ConstrainedLanguage')
+    expect(g1.description).toContain('No named pipes')
+    const p = g1.parameters as { properties: { description: { description: string }; sandbox_permissions: { enum: string[] } } }
+    expect(p.properties.description.description).toBe('5-10 word UI summary.')
+    expect(p.properties.sandbox_permissions.enum).toEqual(['workspace-write', 'danger-full-access'])
+  })
+
   it('aliases only matching Job shapes in the active SDK and preserves unrelated variants', () => {
     const job = { type: 'object', properties: { id: { type: 'string' } }, additionalProperties: false } as const
     const parameters = { type: 'object', properties: {}, additionalProperties: false } as const
@@ -715,5 +869,162 @@ describe('CodexHybridExecutor', () => {
       },
     ])
     expect(alreadyBoundedSdk).not.toContain('Hard max:')
+  })
+
+  it('exposes Agent-own cua_run_code directly on the wire without nesting it in tools:sdk', async () => {
+    const h = await setupHybrid()
+    h.registerStandardTools(h.preset.ctx)
+    const agent = await h.spawnAgent()
+    agent.ctx.get('tools')!.register(defineTool({
+      name: 'cua_run_code',
+      description: 'Run desktop CUA program.',
+      parameters: { code: { type: 'string', required: true } },
+      output: {
+        schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', required: true } } },
+        render: () => [{ type: 'text', text: '{"ok":true}' }],
+      },
+      execute: async () => ({ ok: true }),
+    }))
+
+    const step = ToolStep.capture(h.ctx.tools, agent)
+    const assembled = await h.ctx.systemPrompt.assemble({ scope: agent, agent, toolStep: step })
+    expect(assembled.tools.map(tool => tool.name)).toContain('cua_run_code')
+    expect(assembled.sections.find(section => section.name === 'tools:sdk')?.text).not.toContain('cua_run_code')
+
+    const direct = await h.runBatch(agent, [{ name: 'cua_run_code', args: { code: 'return 1' } }])
+    expect(direct.results[0]!.result).toMatchObject({ isError: false, value: { ok: true } })
+  })
+
+  it('returns PtcImage for cua/read_image and PtcInspectableValue for text-only SDK tools inside run_code', async () => {
+    const h = await setupHybrid()
+    h.registerStandardTools(h.preset.ctx)
+    const ref = stubImageRef()
+    h.ctx.provide('attachments', {
+      imageHostPath: (r: { attachmentId: string }) => (r.attachmentId === ref.attachmentId ? '/host/att-hybrid-1.png' : undefined),
+    } as never)
+    h.ctx.provide('fs', {
+      processPathFromHostPath: (hostPath: string) => hostPath.replace('/host/', '/sandbox/'),
+    } as never)
+    h.preset.ctx.get('tools')!.register(defineTool({
+      name: 'cua',
+      description: 'Raw CUA screenshot tool.',
+      parameters: { method: { type: 'string', required: true } },
+      output: {
+        schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', required: true } } },
+        render: () => [{ type: 'text', text: '{"windowId":"w1"}' }, { type: 'image', attachment: ref }],
+      },
+      execute: async () => ({ ok: true }),
+    }))
+
+    const agent = await h.spawnAgent()
+    // Calling raw tools.cua without inspect() keeps screenshot out of model context.
+    const silent = await h.runBatch(agent, [{
+      name: 'run_code',
+      args: {
+        description: 'Capture screenshot without inspecting',
+        code: 'const img = await tools.cua({ method: "screenshot" }); return { path: img.path, id: img.attachment.attachmentId }',
+      },
+    }])
+    expect(silent.results[0]!.result).toMatchObject({
+      isError: false,
+      value: { result: { path: '/sandbox/att-hybrid-1.png', id: ref.attachmentId } },
+    })
+    expect(silent.additionalContexts).toHaveLength(0)
+
+    // Calling inspect(img) and inspect(readRes) emits selected image and formatted text.
+    const inspected = await h.runBatch(agent, [{
+      name: 'run_code',
+      args: {
+        description: 'Inspect screenshot and read result',
+        code: [
+          'const img = await tools.cua({ method: "screenshot" });',
+          'const doc = await tools.read({ input: "readme" });',
+          'inspect(img, doc);',
+          'return doc.tool;',
+        ].join('\n'),
+      },
+    }])
+    expect(inspected.results[0]!.result).toMatchObject({
+      isError: false,
+      value: {
+        logs: [JSON.stringify({ tool: 'read', input: 'readme' })],
+        result: 'read',
+      },
+    })
+    expect(inspected.additionalContexts).toHaveLength(1)
+    expect(inspected.additionalContexts[0]!.content).toEqual([{ type: 'image', attachment: ref }])
+  })
+
+  it.each(['before', 'after'] as const)('defers Agent-own cua_run_code and synchronizes computer-use:dsh-cua prompt when CUA attaches %s agent/created', async order => {
+    const h = await setupHybrid({ deferredTools: ['cua_run_code'] })
+    h.registerStandardTools(h.preset.ctx)
+    h.ctx.provide('cuaEnabled', true as never)
+
+    const attachCua = (agent: Agent) => {
+      agent.ctx.get('tools')!.register(defineTool({
+        name: 'cua_run_code',
+        description: 'Run desktop CUA program.',
+        parameters: {},
+        output: { schema: { type: 'object', properties: { ran: { type: 'boolean', required: true } }, additionalProperties: false }, render: () => [] },
+        execute: async () => ({ ran: true }),
+      }))
+      agent.ctx.get('systemPrompt')!.section({
+        name: 'computer-use:dsh-cua',
+        order: 3000,
+        text: 'CUA full instructions (~3300 tokens).',
+      })
+    }
+
+    if (order === 'before') {
+      h.ctx.on('agent/created', ({ agent }) => { attachCua(agent) }, { prepend: true })
+    }
+    const agent = await h.spawnAgent()
+    if (order === 'after') {
+      attachCua(agent)
+    }
+
+    // Initially deferred: cua_run_code hidden from wire, computer-use:dsh-cua suppressed.
+    const step1 = ToolStep.capture(h.ctx.tools, agent)
+    const prompt1 = await h.ctx.systemPrompt.assemble({ scope: agent, agent, toolStep: step1 })
+    expect(prompt1.tools.map(tool => tool.name)).toContain('activate_tools')
+    expect(prompt1.tools.map(tool => tool.name)).not.toContain('cua_run_code')
+    expect(prompt1.sections.some(section => section.name === 'computer-use:dsh-cua')).toBe(false)
+    expect(prompt1.sections.find(section => section.name === 'codex:deferred-tools')?.text).toContain('`cua_run_code`')
+
+    // Activate cua_run_code: both tool and computer-use:dsh-cua become active on the next step.
+    const activate = await h.runBatch(agent, [{ name: 'activate_tools', args: { names: ['cua_run_code'] } }])
+    expect(activate.results[0]!.result).toMatchObject({
+      isError: false,
+      value: { activated: ['cua_run_code'], alreadyActive: [], unknown: [] },
+    })
+    const step2 = ToolStep.capture(h.ctx.tools, agent)
+    const prompt2 = await h.ctx.systemPrompt.assemble({ scope: agent, agent, toolStep: step2 })
+    expect(prompt2.tools.map(tool => tool.name)).toContain('cua_run_code')
+    expect(prompt2.sections.some(section => section.name === 'computer-use:dsh-cua')).toBe(true)
+
+    const ran = await h.runBatch(agent, [{ name: 'cua_run_code', args: {} }])
+    expect(ran.results[0]!.result).toMatchObject({ isError: false, value: { ran: true } })
+
+    // Advance past DEFERRED_RECENT_TURN_WINDOW and complete compaction -> cold reclamation unloads both.
+    agent.session.append('turn/start', { turn: 6 })
+    agent.session.append('compaction/start', { compactionId: 'cmp-cua', turn: 6 })
+    agent.session.append('compaction/summary', {
+      compactionId: 'cmp-cua',
+      summary: [{ type: 'text', text: 'Summary.' }],
+      shadowedRange: { start: 1, end: 5 },
+      shadowedSeqs: [1],
+      shadowedTokenCount: 100,
+      provider: 'test',
+      model: 'test',
+      maxTokens: 1000,
+      rawOutput: [{ type: 'text', text: 'Summary.' }],
+      llmStreamCall: true,
+    } as never)
+    agent.session.append('compaction/end', { compactionId: 'cmp-cua', turn: 6 })
+
+    const step3 = ToolStep.capture(h.ctx.tools, agent)
+    const prompt3 = await h.ctx.systemPrompt.assemble({ scope: agent, agent, toolStep: step3 })
+    expect(prompt3.tools.map(tool => tool.name)).not.toContain('cua_run_code')
+    expect(prompt3.sections.some(section => section.name === 'computer-use:dsh-cua')).toBe(false)
   })
 })

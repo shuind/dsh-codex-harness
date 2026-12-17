@@ -5,11 +5,18 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import { ESCALATION_TARGETS } from '@deepseek-ai/dsh-sandbox'
+import { scopeOf } from '@deepseek-ai/dsh-scope'
 import type { ScopeKey } from '@deepseek-ai/dsh-scope'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import { defineTool, parameterSchemaSpecToJsonSchema, projectToolSchema, RUN_CODE_NAME, ToolNotFoundError } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition, ToolRegistry, ToolStep } from '@deepseek-ai/dsh-tools'
 import { ToolEntries, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
+import {
+  findAgentOwnToolFilter,
+  isToolBlockedByAgentFilter,
+  markFilterAwareRootScope,
+  wrapFilteredToolIfDeferred,
+} from '../policy/agent-tool-filter.ts'
 import { createInspectTool } from './inspect.ts'
 import { renderHybridToolsSdk } from './hybrid-sdk.ts'
 import { CodeResetFailedError, HybridProgramCalls, renderRunCodeText, toolErrorMessage } from './program-calls.ts'
@@ -32,12 +39,22 @@ export const DEFAULT_HYBRID_DIRECT_TOOLS = [
   'apply_patch',
   'update_plan',
   'activate_tools',
+  'cua_run_code',
   'read_image',
   'web_search',
   'ask_user_question',
   'exit_plan_mode',
   'skill',
   'present',
+  'document_convert',
+  'document_recalculate',
+  'document_render',
+  'schedule_create',
+  'schedule_edit',
+  'schedule_list',
+  'schedule_view',
+  'change_host',
+  'list_host',
   'ralph',
   'workflow',
   'create_goal',
@@ -107,6 +124,49 @@ function unwrapRuntime(runtime: PtcRuntime): PtcRuntime {
   }
 }
 
+const STOCK_PWSH_DESC_PREFIX = 'Execute a PowerShell command (`pwsh -Command`)'
+const STOCK_PWSH_ALLOWED_KEYS = new Set([
+  'command', 'description', 'justification', 'run_in_background', 'sandbox_permissions', 'timeoutMs', 'workdir',
+])
+const COMPACT_PWSH_PARAM_DOCS: Readonly<Record<string, string>> = {
+  description: '5-10 word UI summary.',
+  command: 'PowerShell command.',
+  timeoutMs: 'Timeout ms; promotes to background job on expiry.',
+  workdir: 'Working dir (defaults to workspace).',
+  run_in_background: 'Run as background job (no timeout); collect via job_output, stop via job_kill.',
+  sandbox_permissions: 'Narrowest wider mode to retry denied command once; asks approval.',
+  justification: 'One sentence in user language; required with sandbox_permissions.',
+}
+
+function buildCompactPwshTool(definition: ToolDefinition): ToolDefinition | undefined {
+  if (definition.name !== 'pwsh' || !definition.description.startsWith(STOCK_PWSH_DESC_PREFIX)) return undefined
+  const rawParams = definition.parameters as { properties?: Record<string, Record<string, unknown>> } | undefined
+  const props = rawParams?.properties
+  if (!props || !Object.hasOwn(props, 'command') || !Object.hasOwn(props, 'description')) return undefined
+  for (const key of Object.keys(props)) {
+    if (!STOCK_PWSH_ALLOWED_KEYS.has(key)) return undefined
+  }
+  const hasWinSandbox = definition.description.includes('ConstrainedLanguage')
+  const compactDescription =
+    'Run `pwsh -Command` in a fresh process; pass `workdir` (not `cd`), `description` before `command`. '
+    + 'Windows paths (`C:\\...`); `$env:NAME`; `$env:DSH_*` has harness facts. Tail-truncated (full path noted). '
+    + 'Killed process exits `[exit code: 1]` without signal (interruption). Verify resolved path before delete/move. '
+    + 'Never assign case-insensitive automatic vars (`$HOME`). Blocked fs prints `[sandbox: file access denied under <mode> mode]`; do not work around.'
+    + (hasWinSandbox
+      ? ' Windows sandbox: read-only uses ConstrainedLanguage (core types/cmdlets only); workspace-write uses FullLanguage. No named pipes in confined modes (child piped stdio gives EPERM; use inherit/ignore or PS pipelines); escalate exact command once or restructure.'
+      : '')
+  const nextProps: Record<string, Record<string, unknown>> = {}
+  for (const [key, schema] of Object.entries(props)) {
+    nextProps[key] = { ...schema, description: COMPACT_PWSH_PARAM_DOCS[key] ?? schema.description }
+  }
+  const nextParams = { ...rawParams, properties: nextProps }
+  const descriptors = Object.getOwnPropertyDescriptors(definition) as PropertyDescriptorMap
+  descriptors.description = { value: compactDescription, enumerable: true, configurable: true }
+  descriptors.parameters = { value: nextParams, enumerable: true, configurable: true }
+  descriptors.origin = { value: definition.origin ?? definition, enumerable: true, configurable: true }
+  return Object.defineProperties(Object.create(Object.getPrototypeOf(definition)) as object, descriptors) as ToolDefinition
+}
+
 /** Asymmetric hybrid root registry: direct Codex tools on the wire + SDK batching via `run_code`. */
 export class CodexHybridExecutor implements ToolRegistry {
   private readonly entries = new ToolEntries('codex-hybrid-executor')
@@ -115,6 +175,7 @@ export class CodexHybridExecutor implements ToolRegistry {
   private readonly directTools: ReadonlySet<string>
   private readonly hiddenTools: ReadonlySet<string>
   private readonly calls: HybridProgramCalls
+  private readonly compactedDirect = new WeakMap<ToolDefinition, ToolDefinition>()
   private runCodeTool: ToolDefinition | undefined
 
   constructor(private readonly ctx: Context, config: Partial<Config> = {}) {
@@ -128,16 +189,17 @@ export class CodexHybridExecutor implements ToolRegistry {
     this.hiddenTools = new Set(this.config.hiddenTools.map(item => item.trim()).filter(Boolean))
     this.calls = new HybridProgramCalls(ctx)
     const pipeline = new ToolExecutionPipeline(ctx, {
-      get: (name, scope) => (
-        this.hiddenTools.has(name)
-          ? undefined
-          : name === RUN_CODE_NAME
-            ? this.requireRunCodeTool()
-            : this.entries.get(name, scope)
-      ),
+      get: (name, scope) => {
+        if (this.isBlocked(name, scope)) return undefined
+        if (name === RUN_CODE_NAME) return this.requireRunCodeTool()
+        const definition = this.entries.get(name, scope)
+        if (definition === undefined) return undefined
+        const wrapped = wrapFilteredToolIfDeferred(findAgentOwnToolFilter(scope), definition)
+        return this.isDirectTool(name) ? this.presentDirectTool(wrapped) : wrapped
+      },
       reject: (exec) => {
         const name = exec.name
-        if (this.hiddenTools.has(name)) {
+        if (this.isBlocked(name, exec.agent)) {
           return new ToolNotFoundError(name)
         }
         if (exec.parent === undefined) {
@@ -169,29 +231,54 @@ export class CodexHybridExecutor implements ToolRegistry {
     return this.entries.include(registry)
   }
 
+  private presentDirectTool(definition: ToolDefinition): ToolDefinition {
+    if (!this.config.compactSdk) return definition
+    const cached = this.compactedDirect.get(definition)
+    if (cached !== undefined) return cached
+    const compacted = buildCompactPwshTool(definition) ?? definition
+    this.compactedDirect.set(definition, compacted)
+    return compacted
+  }
+
+  private isBlocked(name: string, scope?: ScopeKey): boolean {
+    return this.hiddenTools.has(name) || isToolBlockedByAgentFilter(findAgentOwnToolFilter(scope), name)
+  }
+
   get(name: string, scope?: ScopeKey): ToolDefinition | undefined {
-    if (this.hiddenTools.has(name)) return undefined
+    if (this.isBlocked(name, scope)) return undefined
     if (name === RUN_CODE_NAME) return this.requireRunCodeTool()
     if (!this.isDirectTool(name)) return undefined
-    return this.entries.get(name, scope)
+    const definition = this.entries.get(name, scope)
+    return definition === undefined ? undefined : this.presentDirectTool(wrapFilteredToolIfDeferred(findAgentOwnToolFilter(scope), definition))
   }
 
   getAll(scope?: ScopeKey): readonly ToolDefinition[] {
-    const direct = this.entries.getAll(scope).filter(
-      definition => !this.hiddenTools.has(definition.name) && this.isDirectTool(definition.name),
-    )
+    const filter = findAgentOwnToolFilter(scope)
+    const direct: ToolDefinition[] = []
+    for (const definition of this.entries.getAll(scope)) {
+      if (this.hiddenTools.has(definition.name) || isToolBlockedByAgentFilter(filter, definition.name)) continue
+      if (!this.isDirectTool(definition.name)) continue
+      direct.push(this.presentDirectTool(wrapFilteredToolIfDeferred(filter, definition)))
+    }
     return [...direct, this.requireRunCodeTool()]
   }
 
   /** Resolve any non-hidden registered tool (direct or SDK-only) for this registry. */
   registeredTool(name: string, scope?: ScopeKey): ToolDefinition | undefined {
-    if (this.hiddenTools.has(name)) return undefined
-    return this.entries.get(name, scope)
+    if (this.isBlocked(name, scope)) return undefined
+    const definition = this.entries.get(name, scope)
+    return definition === undefined ? undefined : wrapFilteredToolIfDeferred(findAgentOwnToolFilter(scope), definition)
   }
 
   /** List all non-hidden registered tools (direct and SDK-only) for this registry. */
   registeredTools(scope?: ScopeKey): readonly ToolDefinition[] {
-    return this.entries.resolveAll(scope).filter(definition => !this.hiddenTools.has(definition.name))
+    const filter = findAgentOwnToolFilter(scope)
+    const visible: ToolDefinition[] = []
+    for (const definition of this.entries.resolveAll(scope)) {
+      if (this.hiddenTools.has(definition.name) || isToolBlockedByAgentFilter(filter, definition.name)) continue
+      visible.push(wrapFilteredToolIfDeferred(filter, definition))
+    }
+    return visible
   }
 
   /** Whether a model step declares this registry's `run_code` entry. */
@@ -206,6 +293,8 @@ export class CodexHybridExecutor implements ToolRegistry {
     const ctx = this.ctx
     const dispose = ctx.effect(function* (this: CodexHybridExecutor) {
       yield ctx.tools.setRoot(this)
+      const ownerScope = scopeOf(ctx)
+      if (ownerScope !== undefined) yield markFilterAwareRootScope(ownerScope)
       yield ctx.systemPrompt.section({
         name: 'tools:hybrid',
         order: ctx.systemPrompt.getSectionOrder('PTC_ONLY'),
@@ -245,13 +334,15 @@ export class CodexHybridExecutor implements ToolRegistry {
 
   private hybridGuidance(tools: readonly ToolDefinition[]): string {
     const active = new Set(tools.map(tool => tool.name).filter(name => !this.hiddenTools.has(name)))
-    return [
-      'Call native tools directly. Only use SDK methods inside `run_code`.',
+    const runtime = this.ctx.get('ptcRuntime')
+    const emitVerb = runtime === undefined || resolveProgramFormat(runtime) === 'function-body' ? 'Return' : 'Emit'
+    const prefs = [
       this.config.enableInspect && active.has('inspect') && (active.has('read') || active.has('grep'))
-        && 'Prefer `inspect` for quick excerpts, `run_code` for custom filtering.',
-      active.has('apply_patch') && this.isDirectTool('apply_patch') && 'Prefer `apply_patch` for targeted changes.',
-      active.has('write') && !this.isDirectTool('write') && 'Use SDK `write` (file_path, content) for new files or full rewrites; read before overwriting. Return just path/operation.',
-    ].filter(Boolean).join(' ')
+        && '`inspect` for excerpts, `run_code` for filtering',
+      active.has('apply_patch') && this.isDirectTool('apply_patch') && '`apply_patch` for edits',
+      active.has('write') && !this.isDirectTool('write') && `SDK \`write\` for new/full files (read first; ${emitVerb} just path/operation.)`,
+    ].filter(Boolean)
+    return `Call wire tools directly; SDK methods only in \`run_code\`.${prefs.length > 0 ? ` Prefer ${prefs.join(', ')}.` : ''}`
   }
 
   isDirectTool(name: string): boolean {
@@ -364,31 +455,46 @@ export class CodexHybridExecutor implements ToolRegistry {
       }),
     })
 
+    const compact = this.config.compactSdk
     Object.defineProperty(definition, 'description', {
       enumerable: true,
-      get: () => resolveRunCodeDescription(requirePtcRuntime(ctx))
-        + (outputLimit ? ` Output capped at ${outputLimit} chars; filter large results in code.` : ''),
+      get: () => resolveRunCodeDescription(requirePtcRuntime(ctx), compact)
+        + (outputLimit ? ` Output capped at ${outputLimit} chars.` : ''),
     })
     Object.defineProperty(definition, 'parameters', {
       enumerable: true,
       get: () => {
         const runtime = requirePtcRuntime(ctx)
-        const codeDescription = runtime.language === 'python'
-          ? 'The Python program to execute against `tools`.'
-          : 'The TypeScript program (function body supporting top-level `await` and `return`) to execute against `tools`.'
+        const isFnBody = runtime.language === 'typescript' && resolveProgramFormat(runtime) === 'function-body'
+        const codeDescription = compact
+          ? runtime.language === 'python'
+            ? 'Python program against `tools`.'
+            : isFnBody ? 'Async TS function body (top-level await/return) against `tools`.' : 'TS program against `tools`.'
+          : runtime.language === 'python'
+            ? 'The Python program to execute against `tools`.'
+            : isFnBody
+              ? 'The TypeScript program (function body supporting top-level `await` and `return`) to execute against `tools`.'
+              : 'The TypeScript program to execute against `tools`.'
         return parameterSchemaSpecToJsonSchema({
           code: { type: 'string', required: true, description: codeDescription },
-          description: { type: 'string', required: true, description: RUN_CODE_DESCRIPTION_PARAM_DESCRIPTION },
+          description: { type: 'string', required: true, description: compact ? '5-10 word UI summary.' : RUN_CODE_DESCRIPTION_PARAM_DESCRIPTION },
           ...(runtime.timeout === undefined ? {} : {
             timeoutMs: {
               ...RUN_CODE_CONTROLS.timeoutMs,
-              description: `Positive elapsed-time budget in milliseconds, including nested waits. Default ${runtime.timeout.defaultMs}; capped at ${runtime.timeout.maxMs}.`,
+              description: compact
+                ? `Budget ms incl. waits (def ${runtime.timeout.defaultMs}, max ${runtime.timeout.maxMs}).`
+                : `Positive elapsed-time budget in milliseconds, including nested waits. Default ${runtime.timeout.defaultMs}; capped at ${runtime.timeout.maxMs}.`,
             },
           }),
-          ...(runtime.sandboxMode === undefined ? {} : {
-            sandbox_permissions: RUN_CODE_CONTROLS.sandbox_permissions,
-            justification: RUN_CODE_CONTROLS.justification,
-          }),
+          ...(runtime.sandboxMode === undefined ? {} : compact
+            ? {
+                sandbox_permissions: { ...RUN_CODE_CONTROLS.sandbox_permissions, description: 'Wider mode for whole program; needs justification + approval.' },
+                justification: { ...RUN_CODE_CONTROLS.justification, description: 'Reason in user language (shown for approval).' },
+              }
+            : {
+                sandbox_permissions: RUN_CODE_CONTROLS.sandbox_permissions,
+                justification: RUN_CODE_CONTROLS.justification,
+              }),
         })
       },
     })

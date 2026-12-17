@@ -5,9 +5,13 @@ declare const __CODEX_HARNESS_VERSION__: string | undefined
 export const CODEX_HARNESS_PACKAGE_NAME = '@shuind/dsh-codex-harness'
 export const CODEX_HARNESS_REPO_URL = 'https://github.com/shuind/dsh-codex-harness'
 export const CODEX_HARNESS_RELEASES_URL = 'https://github.com/shuind/dsh-codex-harness/releases'
-export const CODEX_HARNESS_RELEASE_TAG_BASE = 'https://github.com/shuind/dsh-codex-harness/releases/tag/v'
 export const CODEX_HARNESS_NPM_METADATA_URL = `https://registry.npmjs.org/-/package/${CODEX_HARNESS_PACKAGE_NAME}/dist-tags`
+export const CODEX_HARNESS_NPM_VERSION_METADATA_BASE = `https://registry.npmjs.org/${CODEX_HARNESS_PACKAGE_NAME}/`
 export const CODEX_HARNESS_GITHUB_LATEST_RELEASE_URL = 'https://api.github.com/repos/shuind/dsh-codex-harness/releases/latest'
+export const CODEX_HARNESS_GITHUB_RAW_PACKAGE_URL_BASE = 'https://raw.githubusercontent.com/shuind/dsh-codex-harness/v'
+export const CODEX_HARNESS_RELEASE_TAG_BASE = 'https://github.com/shuind/dsh-codex-harness/releases/tag/v'
+
+const MAX_DSH_RANGE_LENGTH = 256
 
 export const CODEX_CONNECT_PACKAGE_NAME = '@shuind/dsh-codex-connect'
 export const CODEX_CONNECT_REPO_URL = 'https://github.com/shuind/dsh-codex-connect'
@@ -28,6 +32,9 @@ export type HarnessUpdateResult =
       currentVersion: string
       latestVersion: string
       releaseUrl: string
+      dshVersion?: string
+      requiredDsh?: string
+      dshCompatible?: boolean
     }
   | {
       status: 'unavailable'
@@ -41,6 +48,9 @@ export interface HarnessUpdateSnapshot {
   readonly checkedAt?: number
   readonly latestVersion?: string
   readonly releaseUrl?: string
+  readonly dshVersion?: string
+  readonly requiredDsh?: string
+  readonly dshCompatible?: boolean
   readonly dismissedNotice?: string
 }
 
@@ -57,6 +67,14 @@ export function normalizeHarnessVersion(raw: string): string {
 
 export function harnessReleaseUrl(version: string): string {
   return `${CODEX_HARNESS_RELEASE_TAG_BASE}${normalizeHarnessVersion(version)}`
+}
+
+export function harnessNpmVersionUrl(version: string): string {
+  return `${CODEX_HARNESS_NPM_VERSION_METADATA_BASE}${encodeURIComponent(normalizeHarnessVersion(version))}`
+}
+
+export function harnessGitHubRawPackageUrl(version: string): string {
+  return `${CODEX_HARNESS_GITHUB_RAW_PACKAGE_URL_BASE}${encodeURIComponent(normalizeHarnessVersion(version))}/package.json`
 }
 
 export function parseHarnessVersion(raw: string): ParsedVersion | undefined {
@@ -99,6 +117,69 @@ export function compareHarnessVersions(left: string, right: string): number {
   return 0
 }
 
+function matchComparator(dshVersion: string, token: string): boolean | undefined {
+  const match = /^(>=|<=|>|<|=|\^|~)?(.+)$/u.exec(token)
+  if (match === null) return undefined
+  const operator = match[1] ?? '='
+  const rawTarget = match[2] ?? ''
+  const target = parseHarnessVersion(rawTarget)
+  if (target === undefined) return undefined
+  const normalizedTarget = normalizeHarnessVersion(rawTarget)
+  if (operator === '=') return compareHarnessVersions(dshVersion, normalizedTarget) === 0
+  if (operator === '>=') return compareHarnessVersions(dshVersion, normalizedTarget) >= 0
+  if (operator === '<=') return compareHarnessVersions(dshVersion, normalizedTarget) <= 0
+  if (operator === '>') return compareHarnessVersions(dshVersion, normalizedTarget) > 0
+  if (operator === '<') {
+    const ceiling = target.prerelease.length === 0 ? `${target.major}.${target.minor}.${target.patch}-0` : normalizedTarget
+    return compareHarnessVersions(dshVersion, ceiling) < 0
+  }
+  if (operator === '^') {
+    if (compareHarnessVersions(dshVersion, normalizedTarget) < 0) return false
+    const ceiling = target.major > 0
+      ? `${target.major + 1}.0.0-0`
+      : target.minor > 0
+        ? `0.${target.minor + 1}.0-0`
+        : `0.0.${target.patch + 1}-0`
+    return compareHarnessVersions(dshVersion, ceiling) < 0
+  }
+  if (operator === '~') {
+    if (compareHarnessVersions(dshVersion, normalizedTarget) < 0) return false
+    return compareHarnessVersions(dshVersion, `${target.major}.${target.minor + 1}.0-0`) < 0
+  }
+  return undefined
+}
+
+export function satisfiesHarnessDshRange(dshVersion: string, range: string): boolean | undefined {
+  if (parseHarnessVersion(dshVersion) === undefined) return undefined
+  const trimmed = range.trim()
+  if (trimmed.length === 0 || trimmed.length > MAX_DSH_RANGE_LENGTH) return undefined
+  const normalizedDsh = normalizeHarnessVersion(dshVersion)
+  const clauses = trimmed.split('||').map(part => part.trim())
+  if (clauses.some(clause => clause.length === 0)) return undefined
+  let matched = false
+  for (const clause of clauses) {
+    const tokens = clause.split(/\s+/u).filter(Boolean)
+    if (tokens.length === 0) return undefined
+    let clauseMatches = true
+    for (const token of tokens) {
+      const result = matchComparator(normalizedDsh, token)
+      if (result === undefined) return undefined
+      if (!result) clauseMatches = false
+    }
+    if (clauseMatches) matched = true
+  }
+  return matched
+}
+
+export function formatHarnessDshRange(range: string): string {
+  const trimmed = range.trim()
+  const bounds = /^>=\s*(\S+)\s+<=\s*(\S+)$/u.exec(trimmed)
+  if (bounds !== null) {
+    return bounds[1] === bounds[2] ? bounds[1]! : `${bounds[1]}–${bounds[2]}`
+  }
+  return trimmed
+}
+
 export function parseHarnessUpdateResult(value: unknown): HarnessUpdateResult | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const record = value as Record<string, unknown>
@@ -120,7 +201,29 @@ export function parseHarnessUpdateResult(value: unknown): HarnessUpdateResult | 
   if (record['status'] !== 'update-available' || compareHarnessVersions(normalizedLatest, normalizedCurrent) <= 0) return undefined
   const expectedUrl = harnessReleaseUrl(normalizedLatest)
   if (record['releaseUrl'] !== expectedUrl) return undefined
-  return { status: 'update-available', currentVersion: normalizedCurrent, latestVersion: normalizedLatest, releaseUrl: expectedUrl }
+  const dshVersion = record['dshVersion']
+  const requiredDsh = record['requiredDsh']
+  const dshCompatible = record['dshCompatible']
+  if (requiredDsh === undefined) {
+    if (dshVersion !== undefined || dshCompatible !== undefined) return undefined
+    return { status: 'update-available', currentVersion: normalizedCurrent, latestVersion: normalizedLatest, releaseUrl: expectedUrl }
+  }
+  if (typeof requiredDsh !== 'string' || requiredDsh.trim().length === 0 || requiredDsh.length > MAX_DSH_RANGE_LENGTH) return undefined
+  const trimmedRequired = requiredDsh.trim()
+  if (dshVersion === undefined && dshCompatible === undefined) {
+    return { status: 'update-available', currentVersion: normalizedCurrent, latestVersion: normalizedLatest, releaseUrl: expectedUrl, requiredDsh: trimmedRequired }
+  }
+  if (typeof dshVersion !== 'string' || parseHarnessVersion(dshVersion) === undefined) return undefined
+  if (typeof dshCompatible !== 'boolean') return undefined
+  return {
+    status: 'update-available',
+    currentVersion: normalizedCurrent,
+    latestVersion: normalizedLatest,
+    releaseUrl: expectedUrl,
+    dshVersion: normalizeHarnessVersion(dshVersion),
+    requiredDsh: trimmedRequired,
+    dshCompatible,
+  }
 }
 
 export function bundledHarnessVersion(): string | undefined {
@@ -222,7 +325,12 @@ export class HarnessUpdateStore {
       currentVersion: result.currentVersion,
       checkedAt,
       ...(result.status === 'up-to-date' || result.status === 'update-available' ? { latestVersion: result.latestVersion } : {}),
-      ...(result.status === 'update-available' ? { releaseUrl: result.releaseUrl } : {}),
+      ...(result.status === 'update-available' ? {
+        releaseUrl: result.releaseUrl,
+        ...(result.dshVersion === undefined ? {} : { dshVersion: result.dshVersion }),
+        ...(result.requiredDsh === undefined ? {} : { requiredDsh: result.requiredDsh }),
+        ...(result.dshCompatible === undefined ? {} : { dshCompatible: result.dshCompatible }),
+      } : {}),
       ...(dismissedNotice === undefined ? {} : { dismissedNotice }),
     }
   }

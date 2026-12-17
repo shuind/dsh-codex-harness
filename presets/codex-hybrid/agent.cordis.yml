@@ -3,14 +3,16 @@
 - id: persona
   name: '@deepseek-ai/dsh-persona'
   config:
-    prefix: >-
-      You are Codex, a coding agent based on the {{model}} model.
+    prefix: ''
     includeRuntimeContext: true
 
 - id: agent-instructions
   name: '@deepseek-ai/dsh-agent-instructions'
   config:
     maxBytes: 65536
+
+- id: time-context
+  name: '@deepseek-ai/dsh-time-context'
 
 - id: codex-tools
   name: '@shuind/dsh-codex-harness'
@@ -22,6 +24,9 @@
   name: '@deepseek-ai/dsh-tool-jobs'
   config:
     completionDelivery: wakeup
+
+- id: tool-schedule
+  name: '@deepseek-ai/dsh-tool-schedule'
 
 - id: codex-web-search
   name: '@deepseek-ai/dsh-tool-web'
@@ -53,8 +58,13 @@
       - todo_write
     deferredTools:
       - create_goal
+      - cua_run_code
       - get_goal
       - ralph
+      - schedule_create
+      - schedule_edit
+      - schedule_list
+      - schedule_view
       - subagent_fork
       - update_goal
       - workflow
@@ -186,3 +196,9 @@
   name: '@deepseek-ai/dsh-tool-todo'
   config:
     allowParallelInProgress: true
+
+- id: present
+  name: '@deepseek-ai/dsh-tool-present'
+
+- id: tool-document
+  name: '@deepseek-ai/dsh-tool-document'

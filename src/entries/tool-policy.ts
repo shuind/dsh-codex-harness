@@ -70,11 +70,11 @@ export function apply(ctx: Context, config: ToolPolicyConfigSource = {}): void {
     overlays.delete(agent)
     previous.dispose()
   }
-  const reconcile = (agent: Agent): void => {
+  const reconcile = (agent: Agent, baselineOnly = false): void => {
     const preset = ctx.agentPresets.composedPreset(agent.ctx)
       ?? ctx.agentPresets.presetForSession(agent.session)
       ?? undefined
-    if (overlays.get(agent)?.preset === preset) return
+    if (!baselineOnly && overlays.get(agent)?.preset === preset) return
     remove(agent)
     const snapshot = snapshots.get(agent)
     const defaultDeferred = readDefaultDeferredTools(agent.ctx, agent)
@@ -85,12 +85,12 @@ export function apply(ctx: Context, config: ToolPolicyConfigSource = {}): void {
       || defaultAllowed !== undefined
     const rule = preset === undefined
       ? undefined
-      : snapshot?.rules.get(preset)
+      : (baselineOnly ? undefined : snapshot?.rules.get(preset))
         ?? (hasPresetDefaults
           ? { preset, replacePlan: false, replacePatch: false }
           : undefined)
     if (rule === undefined || snapshot === undefined) return
-    const prepared = snapshot.promptPlans.get(rule.preset)
+    const prepared = baselineOnly ? undefined : snapshot.promptPlans.get(rule.preset)
     if (prepared instanceof Error) throw prepared
     if ((rule.promptOverrides?.length ?? 0) > 0 && prepared === undefined) throw new Error('preset-prompt-plan-unavailable')
     let installed: Overlay | undefined
@@ -152,11 +152,16 @@ export function apply(ctx: Context, config: ToolPolicyConfigSource = {}): void {
     if (agent === undefined || !snapshots.has(agent) || agent.status !== 'idle') return
     if (!isBlankSession(agent)) return
     // This event is emit, not serial: keep reconciliation entirely synchronous.
-    // A rejected new overlay leaves the newly selected preset's baseline intact.
+    // A rejected explicit overlay falls back to the preset's own default baseline (if any).
     try {
       reconcile(agent)
     } catch (error) {
       ctx.logger.warn(`codex-tool-policy: preset selection overlay refused for ${agent.id}: ${String(error)}`)
+      try {
+        reconcile(agent, true)
+      } catch (fallbackError) {
+        ctx.logger.warn(`codex-tool-policy: preset baseline fallback refused for ${agent.id}: ${String(fallbackError)}`)
+      }
     }
   })
   ctx.on('agent/disposed', ({ agent }) => { remove(agent); snapshots.delete(agent) })

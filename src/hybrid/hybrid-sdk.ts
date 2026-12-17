@@ -207,6 +207,32 @@ function compactHint(schema: HybridToolSdkSchema): string | undefined {
       return hint('Search file contents with a ripgrep', 'ripgrep regex; include accepts one non-negated glob.')
     case 'write(content,file_path)':
       return hint('Create or fully replace a UTF-8 text file', 'Full UTF-8 file. Pass file_path before content.')
+    case 'write(content,file_path,justification,sandbox_permissions)':
+      if (props.justification?.type !== 'string' || props.sandbox_permissions?.type !== 'string') return undefined
+      return hint(
+        'Create or fully replace a UTF-8 text file',
+        'Full UTF-8 file. Pass file_path before content. Set sandbox_permissions (narrowest wider mode) + one-sentence justification (user language) only to retry a denied call; asks approval.',
+      )
+    case 'subagent(description,model,name,prompt,provider,reasoning_effort)':
+      return hint(
+        'Delegate a self-contained task to a subagent',
+        'Start isolated subagent (no shared context); returns name, auto-notifies on finish (use send_message to steer/continue). prompt: self-contained task. description: 3-5 words (user language). name: optional unique [a-z0-9-] starting with letter, <=32 chars (lead reserved). provider from list_subagent_models; model needs provider; reasoning_effort needs both.',
+      )
+    case 'subagent(description,name,prompt)':
+      return hint(
+        'Delegate a self-contained task to a subagent',
+        'Start isolated subagent (no shared context); returns name, auto-notifies on finish (use send_message to steer/continue). prompt: self-contained task. description: 3-5 words (user language). name: optional unique [a-z0-9-] starting with letter, <=32 chars (lead reserved).',
+      )
+    case 'subagent_fork(description,name,prompt)':
+      return hint(
+        'Delegate a task to a subagent that inherits this conversation',
+        'Start subagent seeded with completed turns (not current turn); returns name, auto-notifies on finish (use send_message to steer/continue). prompt: new task building on history. description: 3-5 words (user language). name: optional unique [a-z0-9-] starting with letter, <=32 chars (lead reserved).',
+      )
+    case 'codex_subagent(cwd,description,name,prompt)':
+      return hint(
+        'Delegate a self-contained task to an isolated subagent powered by the configured Codex subscription model',
+        'Start isolated Codex-subscription (openai-codex) subagent (no shared context); returns name, auto-notifies on finish (steer/continue via send_message). prompt: self-contained. description: 3-5 words (user language). name: optional unique [a-z0-9-] starting with letter, <=32 chars (lead reserved). cwd: optional dir.',
+      )
     case 'job_list()':
       return hint('List your background jobs', 'Running and finished jobs.')
     case 'job_output(job_id,timeout_ms,wait)':

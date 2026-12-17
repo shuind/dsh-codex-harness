@@ -27,6 +27,12 @@ import {
   OPENAI_CODEX_MODEL_LIMITS,
 } from '../contracts/ui-contracts.ts'
 import type { LlmProvidersMap } from '../contracts/ui-contracts.ts'
+import {
+  FilteredNativeToolRegistry,
+  installCuaPromptSuppression,
+  markFilterAwareRootScope,
+  registerAgentOwnToolFilter,
+} from '../policy/agent-tool-filter.ts'
 import { hasPresetPromptOverride } from '../policy/tool-capabilities.ts'
 import { readScopeRegisteredTool, readScopeRegisteredTools, registerPresetDefaultAllowedTools } from '../policy/deferred-tools.ts'
 import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
@@ -283,10 +289,17 @@ export function apply(ctx: Context, config: Config = {}): void {
 
   if (resolved.freehandCore) {
     const allowedTools: ReadonlySet<string> = new Set(['bash', 'pwsh'])
+    const parentScope = scopeOf(ctx)
+    if (typeof ctx.tools.setRoot === 'function') {
+      const freehandRoot = new FilteredNativeToolRegistry('freehand-native')
+      ctx.effect(function* () {
+        yield ctx.tools.setRoot(freehandRoot)
+        if (parentScope !== undefined) yield markFilterAwareRootScope(parentScope)
+      }, 'freehand: filtered native root')
+    }
     ctx.effect(() => registerFreehandShellTool(ctx), 'freehand: minimal shell tool')
     ctx.effect(() => registerPresetDefaultAllowedTools(ctx, allowedTools), 'freehand: default allowed tools')
     if (typeof (ctx as Partial<Context>).on === 'function') {
-      const parentScope = scopeOf(ctx)
       ctx.on('agent/created', ({ agent }) => {
         if (agent.ctx.get('codexToolPolicy') !== undefined) return
         if (parentScope !== undefined && scopeParentOf(agent) !== parentScope) return
@@ -298,8 +311,11 @@ export function apply(ctx: Context, config: Config = {}): void {
           .filter(toolName => !allowedTools.has(toolName)
             && readScopeRegisteredTool(agentTools, toolName, agent) !== undefined
             && readScopeRegisteredTool(agentTools, toolName, upstream) === readScopeRegisteredTool(agentTools, toolName, agent))
-        if (deny.length === 0) return
-        agent.ctx.effect(() => agentTools.restrict({ deny }), 'freehand: standalone single-shell tools')
+        agent.ctx.effect(function* () {
+          if (deny.length > 0) yield agentTools.restrict({ deny })
+          yield registerAgentOwnToolFilter(agent, { allowedOnly: allowedTools })
+          yield installCuaPromptSuppression(agent.ctx, () => true)
+        }, 'freehand: standalone single-shell tools')
       })
     }
   }

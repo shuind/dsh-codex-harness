@@ -1,6 +1,6 @@
 # 跨预设工具覆盖
 
-目标运行时 DeepSeek Harness `>=0.3.0-rc.1 <=0.3.0-rc.2`。工具覆盖是独立 Host 插件，行 id 为 `codex-tool-policy`，默认 `rules: []`，不会自动改变任何预设。
+目标运行时 DeepSeek Harness `>=0.3.0-rc.1 <=0.3.0-rc.4`。工具覆盖是独立 Host 插件，行 id 为 `codex-tool-policy`，默认 `rules: []`，不会自动改变任何预设。
 
 ## 改什么，不改什么
 
@@ -60,7 +60,7 @@
 
 `tools` 中每个 `{ name, action }` 是明确的逐工具选择，优先于本规则的旧 allow / deny 和大类默认；它不能解除其它插件的限制。动作包括 `keep`、`hide`、`defer`、`codex-plan`、`codex-patch`。计划适配仅接受 `todo_write`，补丁适配仅接受 `edit/write`（任一或两者均映射到同一个 `apply_patch` 注册）；`defer` 接受任意非条件、非 `activate_tools` 的继承源工具，并在第 1 步通过 `when` 准入与 `activate_tools` 实现与 DSH `0.2.2` `tool-addition` / `deferLoading: true` 兼容的渐进激活；未知工具、重复名称和不匹配的适配会拒绝。`replacePatch` 默认为 `false`以保留原生文件工具，如需通过大类开关替换可显式设为 `true`。
 
-在实验性的 `codex-hybrid` 预设中，`hybrid-executor` 默认将 `create_goal`、`get_goal`、`ralph`、`subagent_fork`、`todo_write`、`update_goal`、`workflow` 设为 `defaultDeferred`；若未显式覆写，策略层与设置界面都会将其默认显示为 `defer`，且可随时按需改为 `keep` 或 `hide`。已激活的延迟工具会在压缩完成（`compaction/end`，包含本地摘要压缩与远程加密压缩）时结算压缩前轮次热度：若连续超过 `2` 轮（`DEFERRED_RECENT_TURN_WINDOW`）未再激活或实际执行，则在压缩完成后自动收起以节省下半场 Token（压缩进行期间保持原工具集以复用前缀缓存，静态目录 `codex:deferred-tools` 保持不变）。
+在 `codex-hybrid` 预设中，`hybrid-executor` 默认将 `todo_write` 隐藏，并将 `create_goal`、`cua_run_code`、`get_goal`、`ralph`、`schedule_create`、`schedule_edit`、`schedule_list`、`schedule_view`、`subagent_fork`、`update_goal`、`workflow` 设为 `defaultDeferred`；若未显式覆写，策略层与设置界面都会将其默认显示为 `defer`，且可随时按需改为 `keep` 或 `hide`。已激活的延迟工具会在压缩完成（`compaction/end`，包含本地摘要压缩与远程加密压缩）时结算压缩前轮次热度：若连续超过 `2` 轮（`DEFERRED_RECENT_TURN_WINDOW`）未再激活或实际执行，则在压缩完成后自动收起以节省下半场 Token（压缩进行期间保持原工具集以复用前缀缓存，静态目录 `codex:deferred-tools` 保持不变）。对开启 DSH Computer Use 时的 Agent 自有 `cua_run_code`：隐藏或未激活延迟期间会同步屏蔽 `computer-use:dsh-cua` 提示词段（约 3,300 token），调用 `activate_tools(["cua_run_code"])` 后于下一步通过 DSH `in-history` 更新同步激活，压缩冷回收时自动一并收起；`freehand` 默认隐藏 `cua_run_code`，可在设置中按预设单独改为启用或延迟；`standard` 等原生根预设默认保持启用，同样支持按预设设为 `defer` 或 `hide`。
 
 新界面创建规则时显式设置两个旧类别开关为 `false`，只记录被编辑工具的选择。旧规则没有迁移，未编辑部分仍保留旧默认语义；手写逐工具规则时也应像示例一样关闭旧类别默认。示例中的工具名必须确实在所选预设的目录中。
 

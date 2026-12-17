@@ -288,6 +288,52 @@ describe('progressive deferred tool loading (deferLoading: true)', () => {
     expect(h.names(condAgent.agent)).toEqual(['read'])
   })
 
+  it('suppresses tool:goal/workflow/ralph prompt sections while deferred, restores on activation, and keeps them on probe', async () => {
+    const h = await harness()
+    const target = h.preset('target', ['read', 'create_goal', 'update_goal', 'workflow', 'ralph'])
+    const sp = target.ctx.get('systemPrompt')!
+    sp.section({ name: 'tool:goal', order: 50, text: 'GOAL_GUIDE' })
+    sp.section({ name: 'tool:workflow', order: 51, text: 'WORKFLOW_GUIDE' })
+    sp.section({ name: 'tool:ralph', order: 52, text: 'RALPH_GUIDE' })
+    registerHybridDefaultDeferredTools(target.ctx, new Set(['create_goal', 'update_goal', 'workflow', 'ralph']))
+    await h.mount()
+
+    const candidate = h.prepare('target')
+    await candidate.publish()
+    const step1 = await h.ctx.systemPrompt.assemble({ scope: candidate.agent, agent: candidate.agent })
+    expect(step1.sections.map(s => s.name)).not.toContain('tool:goal')
+    expect(step1.sections.map(s => s.name)).not.toContain('tool:workflow')
+    expect(step1.sections.map(s => s.name)).not.toContain('tool:ralph')
+
+    const probe = await h.ctx.systemPrompt.assemble({ scope: candidate.agent, agent: candidate.agent, codexPresetPromptProbe: true })
+    expect(probe.sections.map(s => s.name)).toEqual(expect.arrayContaining(['tool:goal', 'tool:workflow', 'tool:ralph']))
+
+    await h.dispatch(candidate.agent, 'activate_tools', { names: ['workflow'] })
+    const step2 = await h.ctx.systemPrompt.assemble({ scope: candidate.agent, agent: candidate.agent })
+    expect(step2.sections.map(s => s.name)).toContain('tool:workflow')
+    expect(step2.sections.map(s => s.name)).not.toContain('tool:goal')
+    expect(step2.sections.map(s => s.name)).not.toContain('tool:ralph')
+  })
+
+  it('falls back to preset defaultDeferred baseline when a blank-switch explicit rule references a stale tool', async () => {
+    const h = await harness()
+    h.preset('freehand', ['pwsh'])
+    const hybrid = h.preset('hybrid', ['pwsh', 'workflow', 'ralph'])
+    registerHybridDefaultDeferredTools(hybrid.ctx, new Set(['workflow', 'ralph']))
+    await h.mount({ rules: [individualRule('hybrid', [{ name: 'working_directory', action: 'hide' }])] })
+    const warnings = vi.spyOn(h.ctx.logger, 'warn').mockImplementation(() => {})
+
+    const candidate = h.prepare('freehand')
+    await candidate.publish()
+    candidate.switchPreset('hybrid')
+
+    expect(warnings).toHaveBeenCalledWith(expect.stringContaining('working_directory'))
+    const visible = await h.visible(candidate.agent)
+    expect(visible).toContain('activate_tools')
+    expect(visible).not.toContain('workflow')
+    expect(visible).not.toContain('ralph')
+  })
+
   it('reclaims cold activated deferred tools after local compaction while keeping warm tools, summarizer cache, and remote compactions intact', async () => {
     const h = await harness()
     h.preset('target', ['pwsh', 'todo_write', 'read', 'workflow', 'ralph'])

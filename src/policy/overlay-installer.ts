@@ -2,11 +2,20 @@
 
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
-import type {} from '@deepseek-ai/dsh-tools'
+import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
 import type { LegacyCapabilities } from '../contracts/tool-policy-contract.ts'
 import { matchesPromptRevision } from '../presets/preset-prompt-catalog.ts'
 import type { PreparedPromptOverride } from '../presets/preset-prompt-catalog.ts'
 import { registerCodexPlanAndPatch } from '../tools/exec-plan-tools.ts'
+import {
+  CUA_TOOL_NAMES,
+  ensureNativeAgentFilterRoot,
+  expectedAgentOwnCuaTool,
+  fallbackCuaToolDescription,
+  hasFilterAwareRoot,
+  installCuaPromptSuppression,
+  registerAgentOwnToolFilter,
+} from './agent-tool-filter.ts'
 import {
   ACTIVATE_TOOLS_NAME,
   readDefaultAllowedTools,
@@ -15,6 +24,7 @@ import {
   readScopeRegisteredTool,
   yieldDeferredToolsOverlay,
 } from './deferred-tools.ts'
+import type { DeferredToolDescriptor } from './deferred-tools.ts'
 import { computeOverlayToolPlan } from './overlay-plan.ts'
 import type { ResolvedRule } from './rule-resolver.ts'
 
@@ -38,7 +48,39 @@ export function installOverlay(
   const tools = agent.ctx.get('tools')
   if (tools === undefined) throw new Error('codex-tool-policy: the Agent has no tools service')
   const upstream = scopeParentOf(agent)
+  const isForeignPtcRoot = !hasFilterAwareRoot(agent)
+    && upstream !== undefined
+    && tools.get(RUN_CODE_NAME, upstream) !== undefined
+  const dynamicAgentOwnMap = new Map<string, DeferredToolDescriptor>()
+  if (!isForeignPtcRoot) {
+    const expectedCua = expectedAgentOwnCuaTool(agent.ctx, rule.preset)
+    if (expectedCua !== undefined && readScopeRegisteredTool(tools, expectedCua, upstream) === undefined) {
+      const existing = readScopeRegisteredTool(tools, expectedCua, agent)
+      dynamicAgentOwnMap.set(expectedCua, {
+        name: expectedCua,
+        description: existing?.description ?? fallbackCuaToolDescription(expectedCua),
+      })
+    }
+    for (const cuaName of CUA_TOOL_NAMES) {
+      if (dynamicAgentOwnMap.has(cuaName)) continue
+      if (readScopeRegisteredTool(tools, cuaName, upstream) !== undefined) continue
+      const existing = readScopeRegisteredTool(tools, cuaName, agent)
+      if (existing !== undefined) {
+        dynamicAgentOwnMap.set(cuaName, { name: cuaName, description: existing.description })
+      }
+    }
+  }
+  const ignoredDynamicTools = new Set<string>()
+  for (const choice of rule.tools ?? []) {
+    if (CUA_TOOL_NAMES.has(choice.name)
+      && !dynamicAgentOwnMap.has(choice.name)
+      && readScopeRegisteredTool(tools, choice.name, upstream) === undefined
+      && readScopeRegisteredTool(tools, choice.name, agent) === undefined) {
+      ignoredDynamicTools.add(choice.name)
+    }
+  }
   for (const tool of [...rule.allow ?? [], ...rule.deny ?? [], ...rule.tools?.map(choice => choice.name) ?? []]) {
+    if (dynamicAgentOwnMap.has(tool) || ignoredDynamicTools.has(tool)) continue
     const visible = readScopeRegisteredTool(tools, tool, agent)
     const inherited = readScopeRegisteredTool(tools, tool, upstream)
     if (visible !== undefined && inherited !== visible) {
@@ -46,11 +88,13 @@ export function installOverlay(
     }
   }
   for (const tool of [...rule.allow ?? [], ...rule.deny ?? []]) {
+    if (dynamicAgentOwnMap.has(tool)) continue
     if (readScopeRegisteredTool(tools, tool, upstream) === undefined) {
       throw new Error(`codex-tool-policy: unknown inherited tool ${JSON.stringify(tool)}`)
     }
   }
   for (const choice of rule.tools ?? []) {
+    if (dynamicAgentOwnMap.has(choice.name) || ignoredDynamicTools.has(choice.name)) continue
     const inherited = readScopeRegisteredTool(tools, choice.name, upstream)
     const visible = readScopeRegisteredTool(tools, choice.name, agent)
     if (inherited === undefined && visible === undefined) {
@@ -65,12 +109,28 @@ export function installOverlay(
   const defaultHidden = readDefaultHiddenTools(agent.ctx, agent)
   const defaultDeferred = readDefaultDeferredTools(agent.ctx, agent)
   const defaultAllowed = readDefaultAllowedTools(agent.ctx, agent)
+  const agentOwnDynamicTools = [...dynamicAgentOwnMap.values()]
   const computed = computeOverlayToolPlan(tools, agent, upstream, rule, legacyCapabilities, {
     ...(defaultHidden === undefined ? {} : { hidden: defaultHidden }),
     ...(defaultDeferred === undefined ? {} : { deferred: defaultDeferred }),
     ...(defaultAllowed === undefined ? {} : { allowed: defaultAllowed }),
+    ...(agentOwnDynamicTools.length === 0 ? {} : { agentOwnDynamicTools }),
+    ...(ignoredDynamicTools.size === 0 ? {} : { ignoredDynamicTools }),
   })
-  const { mask, plan, patches, sources, deferredDefinitions, guidance, inactiveConditionalTargets } = computed
+  const {
+    mask,
+    plan,
+    patches,
+    sources,
+    deferredDefinitions,
+    agentOwnHidden,
+    agentOwnDeferred,
+    agentOwnAllowedOnly,
+    agentOwnExplicitlyAdmitted,
+    suppressCuaPrompt,
+    guidance,
+    inactiveConditionalTargets,
+  } = computed
   if (inactiveConditionalTargets.length > 0) {
     throw new Error(`codex-tool-policy: cannot replace conditional source tool ${JSON.stringify(inactiveConditionalTargets[0])}`)
   }
@@ -87,10 +147,12 @@ export function installOverlay(
       throw new Error(`codex-tool-policy: cannot defer Agent-local source tool ${JSON.stringify(definition.name)}`)
     }
   }
+  const hasDeferred = deferredDefinitions.length > 0 || agentOwnDeferred.length > 0
+  const needsAgentOwnFilter = agentOwnHidden.length > 0 || agentOwnDeferred.length > 0 || agentOwnAllowedOnly !== undefined
   const additions = [
     ...(plan ? ['update_plan'] : []),
     ...(patches.length > 0 ? ['apply_patch'] : []),
-    ...(deferredDefinitions.length > 0 ? [ACTIVATE_TOOLS_NAME] : []),
+    ...(hasDeferred ? [ACTIVATE_TOOLS_NAME] : []),
   ]
   for (const tool of additions) {
     if (readScopeRegisteredTool(tools, tool, agent) !== undefined) {
@@ -100,7 +162,7 @@ export function installOverlay(
   if (patches.length > 0 && agent.ctx.get('fs') === undefined) {
     throw new Error('codex-tool-policy: builtin file-edit replacement requires the mounted fs capability')
   }
-  const needsPrompt = sources.length > 0 || deferredDefinitions.length > 0
+  const needsPrompt = sources.length > 0 || hasDeferred
     || (preparedPrompts?.sections.length ?? 0) > 0 || disabledSections.size > 0
   const systemPrompt = needsPrompt ? agent.ctx.get('systemPrompt') : undefined
   if (needsPrompt && systemPrompt === undefined) {
@@ -131,8 +193,36 @@ export function installOverlay(
         capabilityAuthority: { planToolEnabled: plan, patchToolEnabled: patches.length > 0 } })
       yield systemPrompt!.section({ name: 'codex:tool-policy', order: 1015, text: guidance })
     }
-    if (deferredDefinitions.length > 0) {
-      yield* yieldDeferredToolsOverlay(tools, systemPrompt!, deferredDefinitions, agent)
+    if (needsAgentOwnFilter && !hasFilterAwareRoot(agent)) {
+      const agentPresets = agent.ctx.get('agentPresets')
+      const agents = agent.ctx.get('agents')
+      const boundary = agents?.turnBoundaryOf(agent.session)
+      const isBlank = boundary !== undefined && boundary.openTurnStartSeq === null && boundary.lastTurn === 0
+      const canSwitchPreset = agentPresets !== undefined && agent.status === 'idle' && isBlank
+      if (!canSwitchPreset) {
+        ensureNativeAgentFilterRoot(agent)
+      } else {
+        yield agent.ctx.on('agent/status', ({ agent: target, status }) => {
+          if (target === agent && status === 'running') ensureNativeAgentFilterRoot(agent)
+        }, { global: true })
+      }
+    }
+    if (hasDeferred) {
+      yield* yieldDeferredToolsOverlay(tools, systemPrompt!, deferredDefinitions, agent, {
+        ...(agentOwnDeferred.length === 0 ? {} : { agentOwnDeferred }),
+        ...(agentOwnHidden.length === 0 ? {} : { agentOwnHidden: new Set(agentOwnHidden) }),
+        ...(agentOwnAllowedOnly === undefined ? {} : { agentOwnAllowedOnly }),
+        ...(agentOwnExplicitlyAdmitted.length === 0 ? {} : { agentOwnExplicitlyAdmitted: new Set(agentOwnExplicitlyAdmitted) }),
+      })
+    } else if (needsAgentOwnFilter) {
+      yield registerAgentOwnToolFilter(agent, {
+        ...(agentOwnHidden.length === 0 ? {} : { hidden: new Set(agentOwnHidden) }),
+        ...(agentOwnAllowedOnly === undefined ? {} : { allowedOnly: agentOwnAllowedOnly }),
+        ...(agentOwnExplicitlyAdmitted.length === 0 ? {} : { explicitlyAdmitted: new Set(agentOwnExplicitlyAdmitted) }),
+      })
+    }
+    if (suppressCuaPrompt) {
+      yield installCuaPromptSuppression(agent.ctx, () => true)
     }
     if (disabledSections.size > 0) {
       const disabledSectionNames = new Set<string>()
