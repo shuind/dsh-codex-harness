@@ -28,11 +28,11 @@
 
 ## 实测记录
 
-在 [AI-All-Round-Bench](https://github.com/Wendystar0628/AI-All-Round-Bench) No.04 上对 `GPT-6.3-Astra` 与 `DeepSeek-V4.1-Flash-1214` 做了多 Harness 对照，完整数据、图表与源码归档在 [shuind/harness-eval](https://github.com/shuind/harness-eval)：
+在 [AI-All-Round-Bench](https://github.com/Wendystar0628/AI-All-Round-Bench) No.04 上对 `GPT-6.3-Astra` 与 `DeepSeek-V4.1-Flash-1214` 做了多 Harness 对照，完整数据、图表与源码见 [shuind/harness-eval](https://github.com/shuind/harness-eval)：
 
-- **`GPT-6.3-Astra`**：会主动使用混合模式的 `run_code` / `inspect`（`bash` 约 35%）；对比 `Codex CLI`（无后台唤醒，约 30% 步数为空轮询），混合模式提高了有效吞吐，但锁频下各 Harness 均值接近，单次方差大于工具差异。
-- **`DeepSeek-V4.1-Flash-1214`**：开放多工具时仍约 98% 只调 `bash`。
-- 单题样本有限，且单文件性能题（`performance`）与日常多文件开发（`work`）差异较大，不做通用强结论，按模型习惯和手头场景切换即可。
+- **`GPT-6.3-Astra`**：会主动使用混合模式的 `run_code` / `inspect`（`bash` 约 35%）；对比 `Codex CLI`（无后台唤醒，约 30% 步数耗在空轮询），混合模式提高了有效吞吐，但锁频下各方案均值接近，单次路线方差更大。
+- **`DeepSeek-V4.1-Flash-1214`**：开放多工具时仍约 98% 只调 `bash`，单文件场景下用 `Freehand` 更省 token。
+- 单文件性能题（`performance`）与日常多文件开发（`work`）侧重点不同，按模型习惯与当前任务切换即可。
 
 ## 界面预览
 
