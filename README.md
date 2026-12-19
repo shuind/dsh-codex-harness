@@ -28,7 +28,7 @@
 
 ## 模式选择与实测观察
 
-在单文件 C++ 性能优化题（[AI-All-Round-Bench](https://github.com/Wendystar0628/AI-All-Round-Bench) No.04，60 分钟限时）上对 `GPT-6.3-Astra`（11 轮）与 `DeepSeek-V4.1-Flash-1214`（6 轮）做了多 Harness 对照，几点个人观察如下（完整图表、脱敏数据与提交源码见 [shuind/harness-eval](https://github.com/shuind/harness-eval)）：
+在 [AI-All-Round-Bench](https://github.com/Wendystar0628/AI-All-Round-Bench) No.04《数字电路仿真器加速》（选此题是因为原榜多数客观题已被前沿模型打穿，它是当时少数仍留有约 30 分上限、纯 CPU 且 100% 程序客观判分的 60 分钟长程赛题）上，对 `GPT-6.3-Astra`（11 轮）与 `DeepSeek-V4.1-Flash-1214`（6 轮）做了多 Harness 对照，几点个人观察如下（完整图表、脱敏数据与提交源码见 [shuind/harness-eval](https://github.com/shuind/harness-eval)）：
 
 - **`GPT-6.3-Astra` 很适应 Hybrid，但单题成绩增益有限**：在 `Codex 混合模式` 下，Astra 主动高频使用 `run_code`（53.9%，含 1,691 次嵌套 SDK 调用）与 `inspect`（9.2%），`bash` 仅占 34.8%；对比 `Codex CLI` 因缺少后台任务唤醒而将约 30% 步数耗在空轮询上且更早用光 5h 额度，Hybrid 明显提高了有效迭代吞吐（均值 261 步 vs Codex 有效 ~150 步）。不过拉到 99% 锁频同场看，三方 8 轮均值差距不大（`Hybrid 77.8` / `Codex CLI 74.9` / `Freehand 74.1`），远小于单次路线选择的方差（13–14 分）。
 - **`DeepSeek-V4.1-Flash-1214` 明显偏向 `bash`**：即便在 Standard / Hybrid / Claude Code 中开放完整多工具，其 `bash` 调用占比仍达 **97.7%（417/427）**，专用写/改/搜工具为 0。对这类偏 `bash` 的模型，零系统提示词 + 单 `bash` 的 `Freehand` 更契合（两轮均写出 AVX2 JIT，同炉 H2H `39.5` / 二轮官测 `41.5`）。
