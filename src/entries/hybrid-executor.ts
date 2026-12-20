@@ -54,6 +54,18 @@ function shortSha256(text: string): string {
   return createHash('sha256').update(text).digest('hex').slice(0, 16)
 }
 
+/** Compact the stock deliverable/file-reference guide with platform-safe path syntax. */
+export function compactPresentGuide(
+  hasPresent: boolean,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const linkSpec = platform === 'win32'
+    ? '`[label](<C:/abs/path>)` (no leading `/` or `file://`; '
+    : '`[label](</abs/path>)` ('
+  return `Show primary results inline. Link existing files as ${linkSpec}\`#L24\`/\`#L24-L30\`, \`![alt](...)\` for images, filename/alias label, optional \`:24\`).`
+    + (hasPresent ? ' Use `present` only for deliverables, not edited source lists.' : '')
+}
+
 // Redirect only the stock native DSH guidance. Other providers, custom text,
 // suppressed sections and deferred tools retain their own presentation policy.
 function hybridSection(section: AssembledSection, sdk: Set<string>, inspect: boolean): AssembledSection {
@@ -116,8 +128,7 @@ export function apply(ctx: Context, config: Partial<Config> = {}): void {
           if (digest === STOCK_PRESENT_GUIDE_SHA) {
             return {
               ...section,
-              text: 'Show primary results inline. Link existing files as `[label](</abs/path>)` (`#L24`/`#L24-L30`, `![alt](...)` for images, filename/alias label, optional `:24`).'
-                + (hasPresent ? ' Use `present` only for deliverables, not edited source lists.' : ''),
+              text: compactPresentGuide(hasPresent),
             }
           }
           if (digest === STOCK_PWSH_SECTION_SHA) {

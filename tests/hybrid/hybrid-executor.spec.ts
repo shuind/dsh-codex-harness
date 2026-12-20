@@ -19,7 +19,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolsService, { defineTool, projectToolSchema } from '@deepseek-ai/dsh-tools'
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
-import CodexHybridExecutorPlugin from '../../src/entries/hybrid-executor.ts'
+import CodexHybridExecutorPlugin, { compactPresentGuide } from '../../src/entries/hybrid-executor.ts'
 import { renderHybridToolsSdk } from '../../src/hybrid/hybrid-sdk.ts'
 import { createLiveSession, mountSessionServices } from '../fixtures/session-helper.ts'
 
@@ -575,6 +575,43 @@ describe('CodexHybridExecutor', () => {
     const fileRef = assembled.sections.find(section => section.name === 'file-reference')?.text ?? ''
     expect(fileRef).toContain('via `inspect` (files) or SDK `tools.read`')
     expect(fileRef).not.toContain('use the read tool')
+  })
+
+  it('compacts stock deliverable file-reference guide with Windows-safe drive-path syntax on win32', async () => {
+    expect(compactPresentGuide(true, 'win32')).toBe(
+      'Show primary results inline. Link existing files as `[label](<C:/abs/path>)` (no leading `/` or `file://`; `#L24`/`#L24-L30`, `![alt](...)` for images, filename/alias label, optional `:24`). Use `present` only for deliverables, not edited source lists.',
+    )
+    expect(compactPresentGuide(false, 'win32')).toBe(
+      'Show primary results inline. Link existing files as `[label](<C:/abs/path>)` (no leading `/` or `file://`; `#L24`/`#L24-L30`, `![alt](...)` for images, filename/alias label, optional `:24`).',
+    )
+    expect(compactPresentGuide(true, 'linux')).toBe(
+      'Show primary results inline. Link existing files as `[label](</abs/path>)` (`#L24`/`#L24-L30`, `![alt](...)` for images, filename/alias label, optional `:24`). Use `present` only for deliverables, not edited source lists.',
+    )
+    expect(compactPresentGuide(false, 'darwin')).not.toContain('Use `present`')
+
+    const h = await setupHybrid({ enableInspect: true, compactSdk: true })
+    h.preset.ctx.get('tools')!.register(defineTool({
+      name: 'present',
+      description: 'Publish a deliverable file.',
+      parameters: { path: { type: 'string', required: true } },
+      output: { schema: { type: 'object', additionalProperties: false, properties: {} }, render: () => [] },
+      execute: async () => ({}),
+    }))
+    const prompt = h.preset.ctx.get('systemPrompt')!
+    prompt.section({
+      name: 'ui:deliverable-file-references',
+      order: 90,
+      text: 'Prefer showing the primary results within your final response alongside a brief explanation. Use ![Description](</absolute/path/to/image.png>) when an image supports an explanation or comparison. Use [Description](</absolute/path/to/image.png>) when referring to an image or listing files. Enclose Markdown file destinations in angle brackets, especially paths containing spaces. Do not call present just to list edited source files, or run commands to check whether a diff view will appear. Use present to publish complete deliverables, including images, Office documents, spreadsheets, and slide decks, when separate access helps the user. Hosts that support file cards can show the presented file with preview and open actions. Avoid repeating results already shown inline unless the separate card adds useful access. Outside commands, configuration expressions, and code blocks, link every mention of an existing file, including repeats and tables, to its absolute path; append #L24 or #L24-L30 to the target for known lines. Use the filename or a clear alias as the label, adding only enough parent directories to distinguish files; keep full paths out of labels. Default to the name alone; when precise locations matter, append :24 or :24–30, with no # or L in the line suffix.',
+    })
+    const agent = await h.spawnAgent()
+    const assembled = await prompt.assemble({ scope: agent })
+    const section = assembled.sections.find(item => item.name === 'ui:deliverable-file-references')?.text ?? ''
+    expect(section).toBe(compactPresentGuide(true))
+    if (process.platform === 'win32') {
+      expect(section).toContain('[label](<C:/abs/path>)')
+      expect(section).toContain('no leading `/` or `file://`')
+      expect(section).not.toContain('</abs/path>')
+    }
   })
 
   it('compacts stock pwsh wire schema with stable identity while leaving custom pwsh untouched', async () => {

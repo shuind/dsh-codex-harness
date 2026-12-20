@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.13 (2026-12-20)
+
+- **修复 Windows 下 Codex 混合模式文件链接提示词导致预览报“文件不存在”的问题**：
+  - `hybrid-executor` 压缩 `ui:deliverable-file-references` 提示词段（`compactPresentGuide`）时按运行平台区分路径示例：Windows（`win32`）下改为 `` `[label](<C:/abs/path>)` (no leading `/` or `file://`; ...) ``，避免诱导模型输出 DSH 在 Windows 下无法解析的 `/C:/...` 或 `file:///...` 链接；Linux / macOS 保持 `` `[label](</abs/path>)` `` 不变。
+- **文档更新**：
+  - 在 `README.md` 补充 Harness 评测观察记录与 `harness-eval` 链接。
+
 ## 0.3.12 (2026-12-18)
 
 - **适配 DeepSeek Harness `0.3.0-rc.3` / `0.3.0-rc.4`（兼容 `0.3.0-rc.1`–`0.3.0-rc.4`）**：
