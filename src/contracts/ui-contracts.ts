@@ -57,12 +57,55 @@ export function supportsApiProMode(model: unknown): model is string {
   return API_PRO_MODE_MODELS.has(canonical)
 }
 
+/** Match GPT / ChatGPT model ids that consume Codex wire & capacity extensions. */
+export function isGptModelId(model: unknown): model is string {
+  return typeof model === 'string' && /(?:^|\/)(?:gpt|chatgpt)(?:[-_.]|\d|$)/i.test(model)
+}
+
+/** Build the per-route override key (`<provider>/<model>`) for non-Codex-Connect models. */
+export function contextWindowRouteKey(provider: string, model: string): string {
+  return `${provider}/${model}`
+}
+
+/**
+ * Resolve the effective custom context window override for a non-`openai-codex` route.
+ * Checks per-route `contextWindowOverrides["<provider>/<model>"]` first (where `null`
+ * explicitly resets to the model's default), then falls back to legacy scalar
+ * `contextWindow` ONLY for GPT models so older GPT settings never leak onto other models.
+ */
+export function resolveConfiguredContextWindow(
+  settings: {
+    readonly contextWindow?: number | undefined
+    readonly contextWindowOverrides?: Readonly<Record<string, number | null>> | undefined
+  } | undefined,
+  provider: string | undefined,
+  model: string | undefined,
+): number | undefined {
+  if (settings === undefined || typeof provider !== 'string' || provider.length === 0 || provider === OPENAI_CODEX_PROVIDER) {
+    return undefined
+  }
+  if (typeof model !== 'string' || model.length === 0) return undefined
+  const overrides = settings.contextWindowOverrides
+  if (overrides !== undefined && Object.prototype.hasOwnProperty.call(overrides, contextWindowRouteKey(provider, model))) {
+    const entry = overrides[contextWindowRouteKey(provider, model)]
+    if (entry === null) return undefined
+    if (typeof entry === 'number' && Number.isSafeInteger(entry) && entry > 0) return entry
+  }
+  if (isGptModelId(model)
+    && typeof settings.contextWindow === 'number'
+    && Number.isSafeInteger(settings.contextWindow)
+    && settings.contextWindow > 0) {
+    return settings.contextWindow
+  }
+  return undefined
+}
+
 export interface LlmProviderRouteProfile {
   readonly api?: string | undefined
   readonly baseURL?: string | undefined
   readonly baseUrl?: string | undefined
-  readonly models?: readonly { readonly id?: string; readonly api?: string; readonly baseURL?: string; readonly baseUrl?: string }[] | undefined
-  readonly modelOverrides?: Readonly<Record<string, { readonly api?: string; readonly baseURL?: string; readonly baseUrl?: string }>> | undefined
+  readonly models?: readonly { readonly id?: string; readonly api?: string; readonly baseURL?: string; readonly baseUrl?: string; readonly contextWindow?: number }[] | undefined
+  readonly modelOverrides?: Readonly<Record<string, { readonly api?: string; readonly baseURL?: string; readonly baseUrl?: string; readonly contextWindow?: number }>> | undefined
 }
 
 export type LlmProvidersMap = Readonly<Record<string, LlmProviderRouteProfile>>
@@ -140,12 +183,26 @@ export function resolveContextWindowBounds(
   provider: string | undefined,
   model: string | undefined,
   dynamicCatalog?: Readonly<Record<string, { readonly defaultTokens: number; readonly maxTokens: number }>>,
+  providers?: LlmProvidersMap | undefined,
 ): ContextWindowBounds {
   if (provider === OPENAI_CODEX_PROVIDER) {
     return (model !== undefined ? dynamicCatalog?.[model] ?? OPENAI_CODEX_MODEL_LIMITS[model] : undefined)
       ?? { defaultTokens: 272_000, maxTokens: 272_000 }
   }
-  return { maxTokens: CODEX_CONTEXT_MAX }
+  const profile = provider !== undefined ? providers?.[provider] : undefined
+  const overrideTokens = model !== undefined ? profile?.modelOverrides?.[model]?.contextWindow : undefined
+  const modelEntryTokens = model !== undefined && Array.isArray(profile?.models)
+    ? profile.models.find(item => item?.id === model)?.contextWindow
+    : undefined
+  const defaultTokens = typeof overrideTokens === 'number' && Number.isSafeInteger(overrideTokens) && overrideTokens > 0
+    ? overrideTokens
+    : typeof modelEntryTokens === 'number' && Number.isSafeInteger(modelEntryTokens) && modelEntryTokens > 0
+      ? modelEntryTokens
+      : undefined
+  return {
+    ...(defaultTokens === undefined ? {} : { defaultTokens }),
+    maxTokens: Math.max(CODEX_CONTEXT_MAX, defaultTokens ?? 0),
+  }
 }
 
 export function formatCompactTokens(tokens: number): string {

@@ -11,6 +11,7 @@ vi.mock('react', async importOriginal => ({
   useSyncExternalStore(_subscribe: unknown, read: () => unknown) { return read() },
 }))
 import { bindToolPolicy, resolveGptCapabilities, validateToolPolicyRules, saveToolPolicy, ToolPolicySection, ToolPolicySettingsCard, toolPolicyEn, toolPolicyZh, withToolAction } from '../../src/client/tool-policy.tsx'
+import { normalizeToolAdditions, saveToolAdditions, toggleToolLibraryPreset, ToolLibraryCard, ToolLibrarySection } from '../../src/client/tool-library.tsx'
 import { groupOf, humanLabels } from '../../src/client/policy-locale.ts'
 import type { GptCapabilitiesState, ToolPolicyMode } from '../../src/client/tool-policy.tsx'
 import { PresetDefinitionCard } from '../../src/client/preset-manager.tsx'
@@ -407,8 +408,13 @@ describe('prompt overrides, runtime settings, and read-only preset definition vi
     hooks.cursor = 0
     let tabTree = CodexSettingsTab({ t: (key: string) => key, toolPolicy: {}, presetManager: {} } as any)
     const navButtons = elements(element(tabTree, node => node.type === 'nav'), node => node.type === 'button').map(node => node.props.children)
-    expect(navButtons).toEqual(['settingsToolsPage', 'settingsRuntimePage', 'settingsHelpPage'])
+    expect(navButtons).toEqual(['settingsToolsPage', 'settingsLibraryPage', 'settingsRuntimePage', 'settingsHelpPage'])
     expect(element(tabTree, node => node.type === ToolPolicySection).props.mode).toBe('tools')
+    expect(element(tabTree, node => node.type === ToolLibrarySection).props.active).toBe(false)
+    button(tabTree, 'settingsLibraryPage').props.onClick(); hooks.cursor = 0
+    tabTree = CodexSettingsTab({ t: (key: string) => key, toolPolicy: {}, presetManager: {} } as any)
+    expect(element(tabTree, node => node.type === ToolLibrarySection).props.active).toBe(true)
+    expect(element(tabTree, node => node.type === ToolPolicySection).props.mode).toBe('inactive')
     button(tabTree, 'settingsRuntimePage').props.onClick(); hooks.cursor = 0
     tabTree = CodexSettingsTab({ t: (key: string) => key, toolPolicy: {}, presetManager: {} } as any)
     expect(element(tabTree, node => node.type === RuntimeSettingsEditor).props.active).toBe(true)
@@ -623,5 +629,109 @@ describe('prompt overrides, runtime settings, and read-only preset definition vi
       expect(toolPolicyEn[labelKey].length).toBeGreaterThan(0)
       expect(toolPolicyZh[labelKey].length).toBeGreaterThan(0)
     }
+  })
+
+  it('toggles per-tool preset arrays in ToolLibraryCard, enforces variant exclusion, and saves additions cleanly', async () => {
+    const step1 = toggleToolLibraryPreset([], { name: 'apply_patch', fromPreset: 'codex-hybrid' }, 'freehand')
+    expect(step1).toEqual([{ name: 'apply_patch', fromPreset: 'codex-hybrid', presets: ['freehand'] }])
+    const step2 = toggleToolLibraryPreset(step1, { name: 'apply_patch', fromPreset: 'standard' }, 'freehand')
+    expect(step2).toEqual([{ name: 'apply_patch', fromPreset: 'standard', presets: ['freehand'] }])
+    const step3 = toggleToolLibraryPreset(step2, { name: 'apply_patch', fromPreset: 'standard' }, 'freehand')
+    expect(step3).toEqual([])
+    expect(normalizeToolAdditions([
+      { name: 'read', fromPreset: 'standard', presets: ['freehand', 'standard', 'freehand'] },
+    ])).toEqual([{ name: 'read', fromPreset: 'standard', presets: ['freehand'] }])
+
+    let revision = 7
+    let value: { rules: ToolPolicyRule[]; additions?: Array<{ name: string; fromPreset: string; presets: string[] }> } = {
+      rules: [],
+      additions: [],
+    }
+    const mutate = vi.fn(async (ops: Array<{ op: 'set'; path: string[]; value: unknown }>, expectedRevision?: number) => {
+      if (expectedRevision !== revision) return false
+      for (const op of ops) {
+        if (op.path[0] === 'additions') value = { ...value, additions: op.value as any }
+      }
+      revision++
+      return true
+    })
+    const form = {
+      getSnapshot: () => ({ status: 'ready', writable: true, revision, value }),
+      subscribe: () => () => {},
+      mutate,
+    }
+    const onSaved = vi.fn()
+    const manager = {
+      ready: Promise.resolve(),
+      remote: {
+        codexPresetEditor: {
+          toolLibrary: vi.fn(async () => ({
+            ok: true as const,
+            value: {
+              presets: [
+                { id: 'standard', name: 'Standard', isDefault: true },
+                { id: 'codex-hybrid', name: 'Codex Hybrid', isDefault: false },
+                { id: 'freehand', name: 'Freehand', isDefault: false },
+              ],
+              tools: [
+                {
+                  name: 'read',
+                  fromPreset: 'standard',
+                  description: 'Read UTF-8 text file.',
+                  nativePresets: ['standard', 'codex-hybrid'],
+                },
+                {
+                  name: 'apply_patch',
+                  fromPreset: 'codex-hybrid',
+                  description: 'Codex apply_patch.',
+                  nativePresets: ['codex-hybrid'],
+                  conflictPresets: ['standard'],
+                  distinctVariant: true,
+                },
+              ],
+            },
+          })),
+        },
+      },
+    } as any
+
+    hooks.values = []; hooks.cursor = 0; hooks.effects = []
+    const render = () => {
+      hooks.cursor = 0
+      const tree = ToolLibraryCard({ form, presetManager: manager, active: true, onSaved, t: (key: string) => key } as any)
+      for (const fn of hooks.effects.splice(0)) fn()
+      return tree
+    }
+    render()
+    await settle()
+    let tree = render()
+
+    const readRow = element(tree, node => node.props?.['data-library-tool'] === 'read')
+    const stdChip = element(readRow, node => node.props?.['data-preset-id'] === 'standard')
+    const fhChip = element(readRow, node => node.props?.['data-preset-id'] === 'freehand')
+    expect(stdChip.props['data-chip-state']).toBe('native')
+    expect(stdChip.props.disabled).toBe(true)
+    expect(fhChip.props['data-chip-state']).toBe('available')
+
+    const patchRow = element(tree, node => node.props?.['data-library-tool'] === 'apply_patch')
+    const patchStdChip = element(patchRow, node => node.props?.['data-preset-id'] === 'standard')
+    expect(patchStdChip.props['data-chip-state']).toBe('conflict')
+    expect(patchStdChip.props.disabled).toBe(true)
+
+    fhChip.props.onClick()
+    tree = render()
+    const fhChipAfter = element(element(tree, node => node.props?.['data-library-tool'] === 'read'), node => node.props?.['data-preset-id'] === 'freehand')
+    expect(fhChipAfter.props['data-chip-state']).toBe('added')
+
+    element(tree, node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+    await settle()
+    expect(mutate).toHaveBeenCalledWith(
+      [{ op: 'set', path: ['additions'], value: [{ name: 'read', fromPreset: 'standard', presets: ['freehand'] }] }],
+      7,
+    )
+    expect(onSaved).toHaveBeenCalledTimes(1)
+
+    await expect(saveToolAdditions(form, [], 8)).resolves.toBe(true)
+    expect(value.additions).toEqual([])
   })
 })

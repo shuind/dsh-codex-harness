@@ -220,13 +220,48 @@ describe('context window contracts and composer quick-adjust control', () => {
 
     const connectSpy = vi.fn()
     const deepseekHtml = renderToStaticMarkup(createElement(ComposerControls, makeProps(
-      { fastModeControlEnabled: true, contextWindowControlEnabled: true },
+      { fastModeControlEnabled: true, contextWindowControlEnabled: true, contextWindow: 400_000 },
       { status: 'ready', current: { provider: 'deepseek', model: 'deepseek-chat' } },
       undefined,
       connectSpy,
     )))
-    expect(deepseekHtml).toBe('')
+    // Context window control is available for non-GPT models, does not inherit legacy GPT scalar,
+    // keeps Fast/Pro hidden, and never touches llm-openai-codex.
+    expect(deepseekHtml).toContain('data-codex-context-control="default"')
+    expect(deepseekHtml).toContain('>contextShortDefault<')
+    expect(deepseekHtml).not.toContain('>400k<')
+    expect(deepseekHtml).not.toContain('>fast<')
+    expect(deepseekHtml).not.toContain('>pro<')
     expect(connectSpy).not.toHaveBeenCalled()
+
+    const deepseekOverrideHtml = renderToStaticMarkup(createElement(ContextWindowControl, {
+      ...makeProps(
+        {
+          contextWindowControlEnabled: true,
+          contextWindowOverrides: { 'deepseek/deepseek-chat': 64_000, 'anthropic/claude-opus-4-6': 200_000 },
+        },
+        { status: 'ready', current: { provider: 'deepseek', model: 'deepseek-chat' } },
+      ),
+      getLlmProvidersScope: () => ({
+        getSnapshot: () => ({ deepseek: { models: [{ id: 'deepseek-chat', contextWindow: 128_000 }] } }),
+        subscribe: () => () => {},
+      }),
+    }))
+    expect(deepseekOverrideHtml).toContain('data-codex-context-control="override"')
+    expect(deepseekOverrideHtml).toContain('>64k<')
+
+    const deepseekCatalogDefaultHtml = renderToStaticMarkup(createElement(ContextWindowControl, {
+      ...makeProps(
+        { contextWindowControlEnabled: true },
+        { status: 'ready', current: { provider: 'deepseek', model: 'deepseek-chat' } },
+      ),
+      getLlmProvidersScope: () => ({
+        getSnapshot: () => ({ deepseek: { models: [{ id: 'deepseek-chat', contextWindow: 128_000 }] } }),
+        subscribe: () => () => {},
+      }),
+    }))
+    expect(deepseekCatalogDefaultHtml).toContain('data-codex-context-control="default"')
+    expect(deepseekCatalogDefaultHtml).toContain('>128k<')
 
     const hiddenHtml = renderToStaticMarkup(createElement(ContextWindowControl, makeProps(
       { contextWindowControlEnabled: false },

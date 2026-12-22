@@ -4,6 +4,7 @@ import type { PresetToolEntry } from '../contracts/tool-policy-contract.ts'
 export const toolPolicyEn = {
   settingsTabLabel: 'Codex Harness',
   settingsToolsPage: 'Preset plans',
+  settingsLibraryPage: 'Tool library',
   settingsRuntimePage: 'Global settings',
   settingsHelpPage: 'Guide',
   helpFaqHeading: 'Quick answers',
@@ -108,6 +109,20 @@ export const toolPolicyEn = {
   toolPolicyReplaceable: 'Replaceable',
   toolPolicyDefaultDeferred: 'Default deferred',
   toolPolicyDefaultHidden: 'Default hidden',
+  toolPolicyAddedFrom: 'From',
+  toolLibraryNote: 'Pick which extra presets receive each tool. Native presets are marked; configure enable, defer, or hide per preset in Preset plans.',
+  toolLibraryLoading: 'Loading tool library…',
+  toolLibraryFailed: 'Could not load tool library.',
+  toolLibraryEmpty: 'No borrowable tools found.',
+  toolLibraryRefresh: 'Refresh library',
+  toolLibraryAddedFilter: 'Added',
+  toolLibraryNative: 'Native',
+  toolLibraryNativeHint: 'Built into this preset (adjust in Preset plans)',
+  toolLibraryConflictHint: 'This preset already includes another implementation with the same name',
+  toolLibraryRequires: 'Requires',
+  toolLibrarySummary: 'Tool library',
+  toolLibrarySaved: 'Tool library saved.',
+  toolLibraryNoChanges: 'No pending library changes',
   toolPolicyAction: 'Tool action',
   toolPolicyKeep: 'Enable',
   toolPolicyDefer: 'Defer',
@@ -215,6 +230,7 @@ export const toolPolicyEn = {
 export const toolPolicyZh: Record<keyof typeof toolPolicyEn, string> = {
   settingsTabLabel: 'Codex Harness',
   settingsToolsPage: '预设方案',
+  settingsLibraryPage: '工具库',
   settingsRuntimePage: '全局设置',
   settingsHelpPage: '说明',
   helpFaqHeading: '常见问题',
@@ -319,6 +335,20 @@ export const toolPolicyZh: Record<keyof typeof toolPolicyEn, string> = {
   toolPolicyReplaceable: '可替换',
   toolPolicyDefaultDeferred: '默认延迟',
   toolPolicyDefaultHidden: '默认隐藏',
+  toolPolicyAddedFrom: '来自',
+  toolLibraryNote: '按工具勾选额外加入的预设。预设自带的工具标为「原生」；补挂后可在「预设方案」里单独设启用、延迟或隐藏。',
+  toolLibraryLoading: '正在读取工具库…',
+  toolLibraryFailed: '无法加载工具库。',
+  toolLibraryEmpty: '暂无可跨预设补挂的工具。',
+  toolLibraryRefresh: '刷新工具库',
+  toolLibraryAddedFilter: '已补挂',
+  toolLibraryNative: '原生',
+  toolLibraryNativeHint: '该预设原生自带（请在「预设方案」中调整）',
+  toolLibraryConflictHint: '该预设已存在同名工具',
+  toolLibraryRequires: '建议配合',
+  toolLibrarySummary: '工具库',
+  toolLibrarySaved: '工具库已保存。',
+  toolLibraryNoChanges: '无待保存修改',
   toolPolicyAction: '工具操作',
   toolPolicyKeep: '启用',
   toolPolicyDefer: '延迟',
@@ -443,10 +473,10 @@ const collabNames = new Set([
 
 export type ToolGroupId = 'command' | 'file' | 'plan' | 'collab' | 'other'
 
-export function groupOf(tool: PresetToolEntry): ToolGroupId {
+export function groupOf(tool: Pick<PresetToolEntry, 'name'> & { readonly replacements?: PresetToolEntry['replacements'] }): ToolGroupId {
   if (commandNames.has(tool.name)) return 'command'
-  if (fileNames.has(tool.name) || tool.replacements.some(item => item.action === 'codex-patch')) return 'file'
-  if (planNames.has(tool.name) || tool.replacements.some(item => item.action === 'codex-plan')) return 'plan'
+  if (fileNames.has(tool.name) || (tool.replacements?.some(item => item.action === 'codex-patch') ?? false)) return 'file'
+  if (planNames.has(tool.name) || (tool.replacements?.some(item => item.action === 'codex-plan') ?? false)) return 'plan'
   if (collabNames.has(tool.name)) return 'collab'
   return 'other'
 }
@@ -543,4 +573,10 @@ export const policyStyles = `
 .codex-tool-policy .codex-save-buttons { display:flex; align-items:center; gap:8px; }
 .codex-tool-policy .codex-tool-policy-warning { color:var(--dsw-alias-state-warn-primary); font-size:12px; }
 .codex-tool-policy .codex-tool-policy-error { color:var(--dsw-alias-state-error-primary); font-size:12px; }
+.codex-tool-policy .codex-library-presets { display:flex; flex-wrap:wrap; align-items:center; gap:6px; justify-content:flex-end; flex:0 1 auto; }
+.codex-tool-policy .codex-preset-chip { display:inline-flex; align-items:center; gap:4px; height:26px; padding:0 9px; border-radius:999px; border:0.5px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l2)); background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); font:inherit; font-size:12px; line-height:18px; cursor:pointer; white-space:nowrap; transition:background .12s, color .12s, border-color .12s; }
+.codex-tool-policy .codex-preset-chip:hover:not(:disabled) { color:var(--dsw-alias-label-primary); border-color:var(--dsw-alias-label-tertiary, var(--dsw-alias-border-l3)); }
+.codex-tool-policy .codex-preset-chip[data-chip-state=added] { background:var(--dsw-alias-interactive-bg-selected, rgba(59,130,246,0.14)); color:var(--dsw-static-blue-500, var(--dsw-alias-brand-primary)); border-color:transparent; font-weight:500; }
+.codex-tool-policy .codex-preset-chip[data-chip-state=native] { background:var(--dsw-alias-state-success-bg, rgba(16,163,127,0.1)); color:var(--dsw-alias-state-success-primary, #10a37f); border-color:transparent; cursor:default; opacity:.9; }
+.codex-tool-policy .codex-preset-chip[data-chip-state=conflict] { opacity:.42; cursor:default; }
 `

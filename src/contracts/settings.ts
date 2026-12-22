@@ -3,7 +3,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
-import { CODEX_CONTEXT_MAX, CODEX_SUBAGENT_DEFAULT_PRESET, supportsApiProMode } from './ui-contracts.ts'
+import { CODEX_CONTEXT_MAX, CODEX_SUBAGENT_DEFAULT_PRESET, isGptModelId, supportsApiProMode } from './ui-contracts.ts'
 export { supportsApiProMode }
 import {
   DEFAULT_CODEX_PERSONA,
@@ -24,8 +24,10 @@ export interface CodexSettings {
   proModeControlEnabled: boolean
   /** Show the quick context-window control in the conversation composer. */
   contextWindowControlEnabled: boolean
-  /** Optional context capacity override, in tokens. */
+  /** Optional legacy GPT context capacity override, in tokens. */
   contextWindow?: number
+  /** Optional per-route (`<provider>/<model>`) context capacity overrides for any non-Codex-Connect model. */
+  contextWindowOverrides?: Record<string, number | null>
   /** Deployment Persona template; supports the host's prompt variables. */
   persona?: string
   /** DSH Core source-checkout guidance template. */
@@ -82,6 +84,9 @@ export const CODEX_SETTINGS_SCHEMA: z<CodexSettings> = z.object({
   proModeControlEnabled: z.boolean().default(true),
   contextWindowControlEnabled: z.boolean().default(true),
   contextWindow: z.number().step(1).min(1).max(CODEX_CONTEXT_MAX).hidden(),
+  contextWindowOverrides: z.dict(
+    z.union([z.number().step(1).min(1).max(CODEX_CONTEXT_MAX), z.const(null)]),
+  ).hidden(),
   persona: z.string().default(DEFAULT_CODEX_PERSONA),
   harnessSourcePrompt: z.string().default(DEFAULT_DSH_CORE_SOURCE_PROMPT),
   webSurfacePrompt: z.string().default(DEFAULT_DSH_CORE_WEB_PROMPT),
@@ -114,5 +119,5 @@ export function readHostSettings<T>(ctx: Context, namespace: string): T | undefi
 
 /** Match GPT / ChatGPT model ids that consume Codex wire & capacity extensions. */
 export function isGptModel(model: unknown): model is string {
-  return typeof model === 'string' && /(?:^|\/)(?:gpt|chatgpt)(?:[-_.]|\d|$)/i.test(model)
+  return isGptModelId(model)
 }

@@ -9,7 +9,7 @@ import type { PromptAssembly, PromptSection } from '@deepseek-ai/dsh-system-prom
 import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
 import { isMap, isScalar, isSeq, parseDocument, YAMLMap } from 'yaml'
 import { readHostSettings } from '../contracts/settings.ts'
-import type { ToolPolicyRule } from '../contracts/tool-policy-contract.ts'
+import type { ToolAdditionRule, ToolPolicyRule } from '../contracts/tool-policy-contract.ts'
 import type { PresetPromptCatalog, PresetPromptEntry, PresetPromptName, PresetPromptOverride } from '../contracts/ui-contracts.ts'
 import {
   CUA_PROMPT_SECTION_NAME,
@@ -27,8 +27,9 @@ import {
   readScopeRegisteredTool,
 } from '../policy/deferred-tools.ts'
 import { computeOverlayToolPlan } from '../policy/overlay-plan.ts'
-import { resolveRules } from '../policy/rule-resolver.ts'
-import { readLegacyCapabilities } from '../policy/tool-capabilities.ts'
+import type { BorrowedToolEntry } from '../policy/overlay-plan.ts'
+import { additionsForPreset, resolveAdditions, resolveRules } from '../policy/rule-resolver.ts'
+import { codexToolMetadata, readLegacyCapabilities } from '../policy/tool-capabilities.ts'
 
 const TOOL_POLICY_NAMESPACE = 'codex-tool-policy'
 
@@ -197,6 +198,18 @@ function savedPresetRule(ctx: Context, preset: string) {
   }
 }
 
+function savedPresetAdditions(ctx: Context, preset: string): readonly { readonly name: string; readonly fromPreset: string }[] {
+  const policy = ctx.get('codexToolPolicy')
+  if (typeof policy?.additionsFor === 'function') return policy.additionsFor(preset)
+  try {
+    const raw = readHostSettings<{ additions?: readonly ToolAdditionRule[] }>(ctx, TOOL_POLICY_NAMESPACE)
+    if (!Array.isArray(raw?.additions)) return []
+    return additionsForPreset(resolveAdditions({ additions: raw.additions }), preset)
+  } catch {
+    return []
+  }
+}
+
 async function previewWithOverlay(
   ctx: Context,
   preset: string,
@@ -213,77 +226,119 @@ async function previewWithOverlay(
   const defaultDeferred = readDefaultDeferredTools(viewCtx, viewKey)
   const defaultAllowed = readDefaultAllowedTools(viewCtx, viewKey)
   const saved = savedPresetRule(ctx, preset)
+  const savedAdditions = savedPresetAdditions(ctx, preset)
   const hasDefaults = (defaultHidden !== undefined && defaultHidden.size > 0)
     || (defaultDeferred !== undefined && defaultDeferred.size > 0)
     || defaultAllowed !== undefined
+    || savedAdditions.length > 0
   const rule = saved ?? (hasDefaults
     ? { preset, replacePlan: false, replacePatch: false }
     : undefined)
   if (rule === undefined) return { assembly: baseline, overlaySections }
-  const isForeignPtcRoot = !hasFilterAwareRoot(viewKey) && tools.get(RUN_CODE_NAME, leaseKey) !== undefined
-  const expectedCua = isForeignPtcRoot ? undefined : expectedAgentOwnCuaTool(ctx, preset)
-  const agentOwnDynamicTools = expectedCua !== undefined
-    && readScopeRegisteredTool(tools, expectedCua, leaseKey) === undefined
-    ? [{ name: expectedCua, description: fallbackCuaToolDescription(expectedCua) }]
-    : []
-  const plan = computeOverlayToolPlan(tools, viewKey, leaseKey, rule, readLegacyCapabilities(ctx), {
-    ...(defaultHidden === undefined ? {} : { hidden: defaultHidden }),
-    ...(defaultDeferred === undefined ? {} : { deferred: defaultDeferred }),
-    ...(defaultAllowed === undefined ? {} : { allowed: defaultAllowed }),
-    ...(agentOwnDynamicTools.length === 0 ? {} : { agentOwnDynamicTools }),
-  })
-  const allDeferred = [...plan.deferredDefinitions, ...plan.agentOwnDeferred]
-  const suppressCuaInPreview = plan.suppressCuaPrompt
-    || plan.agentOwnDeferred.some(item => CUA_TOOL_NAMES.has(item.name))
-  const hasToolOverlay = plan.mask.allow !== undefined
-    || (plan.mask.deny?.length ?? 0) > 0
-    || plan.sources.length > 0
-    || allDeferred.length > 0
-    || suppressCuaInPreview
-  if (!hasToolOverlay) return { assembly: baseline, overlaySections }
 
-  const previewKey = {}
-  const preview = createScope(ctx, previewKey, { parent: leaseKey })
-  try {
-    const previewTools = preview.ctx.get('tools')
-    const previewPrompt = preview.ctx.get('systemPrompt')
-    if (previewTools === undefined || previewPrompt === undefined) return { assembly: baseline, overlaySections }
-    const deny = new Set<string>([...(plan.mask.deny ?? []), ...plan.sources])
-    for (const def of plan.deferredDefinitions) deny.add(def.name)
-    const allow = plan.mask.allow === undefined ? undefined : plan.mask.allow.filter(name => !deny.has(name))
-    const filter = {
-      ...(allow === undefined ? {} : { allow }),
-      ...(deny.size === 0 ? {} : { deny: [...deny] }),
+  const registry = ctx.get('agentPresets')
+  const borrowedTools: BorrowedToolEntry[] = []
+  const borrowedLeases: Array<AsyncDisposable> = []
+  if (savedAdditions.length > 0 && typeof registry?.acquireScope === 'function') {
+    const bySource = new Map<string, string[]>()
+    for (const item of savedAdditions) {
+      if (readScopeRegisteredTool(tools, item.name, leaseKey) !== undefined) continue
+      const list = bySource.get(item.fromPreset) ?? []
+      list.push(item.name)
+      bySource.set(item.fromPreset, list)
     }
-    if (filter.allow !== undefined || filter.deny !== undefined) {
-      try { previewTools.restrict(filter) } catch { /* Ignore stale saved tool names during read-only preview. */ }
-    }
-    if (plan.sources.length > 0 && plan.guidance.length > 0) {
-      previewPrompt.section({ name: 'codex:tool-policy', order: 1015, text: plan.guidance })
-      overlaySections.add('codex:tool-policy')
-    }
-    if (allDeferred.length > 0) {
-      const allowedNames = new Set(allDeferred.map(def => def.name))
-      if (previewTools.get('activate_tools', previewKey) === undefined) {
-        try { previewTools.register(createActivateToolsDefinition(allowedNames, new Set())) } catch { /* ignore */ }
+    for (const [fromPreset, names] of bySource) {
+      try {
+        const sourceLease = await registry.acquireScope(fromPreset)
+        borrowedLeases.push(sourceLease)
+        for (const name of names) {
+          const def = readScopeRegisteredTool(tools, name, sourceLease.key)
+          if (def === undefined) continue
+          const meta = codexToolMetadata(def)
+          if (meta?.presetEnabled === false) continue
+          borrowedTools.push({ name: def.name, fromPreset, definition: def })
+        }
+      } catch {
+        // Ignore unavailable source presets during preview.
       }
-      previewPrompt.section({
-        name: 'codex:deferred-tools',
-        order: 1018,
-        interpolate: false,
-        text: buildDeferredToolsGuidance(allDeferred),
-      })
-      overlaySections.add('codex:deferred-tools')
     }
-    const rawAssembly = await prompt.assemble({ scope: previewKey })
-    const assembly = suppressCuaInPreview
-      ? { ...rawAssembly, sections: rawAssembly.sections.filter(section => section.name !== CUA_PROMPT_SECTION_NAME) }
-      : rawAssembly
-    return { assembly, overlaySections }
-  } catch {
-    return { assembly: baseline, overlaySections: new Set<string>() }
+  }
+
+  try {
+    const isForeignPtcRoot = !hasFilterAwareRoot(viewKey) && tools.get(RUN_CODE_NAME, leaseKey) !== undefined
+    const expectedCua = isForeignPtcRoot ? undefined : expectedAgentOwnCuaTool(ctx, preset)
+    const agentOwnDynamicTools = expectedCua !== undefined
+      && readScopeRegisteredTool(tools, expectedCua, leaseKey) === undefined
+      ? [{ name: expectedCua, description: fallbackCuaToolDescription(expectedCua) }]
+      : []
+    const plan = computeOverlayToolPlan(tools, viewKey, leaseKey, rule, readLegacyCapabilities(ctx), {
+      ...(defaultHidden === undefined ? {} : { hidden: defaultHidden }),
+      ...(defaultDeferred === undefined ? {} : { deferred: defaultDeferred }),
+      ...(defaultAllowed === undefined ? {} : { allowed: defaultAllowed }),
+      ...(agentOwnDynamicTools.length === 0 ? {} : { agentOwnDynamicTools }),
+      ...(borrowedTools.length === 0 ? {} : { borrowedTools }),
+    })
+    const allDeferred = [...plan.deferredDefinitions, ...plan.borrowedDeferred.map(item => item.definition), ...plan.agentOwnDeferred]
+    const suppressCuaInPreview = plan.suppressCuaPrompt
+      || plan.agentOwnDeferred.some(item => CUA_TOOL_NAMES.has(item.name))
+    const hasToolOverlay = plan.mask.allow !== undefined
+      || (plan.mask.deny?.length ?? 0) > 0
+      || plan.sources.length > 0
+      || plan.borrowedKept.length > 0
+      || allDeferred.length > 0
+      || suppressCuaInPreview
+    if (!hasToolOverlay) return { assembly: baseline, overlaySections }
+
+    const previewKey = {}
+    const preview = createScope(ctx, previewKey, { parent: leaseKey })
+    try {
+      const previewTools = preview.ctx.get('tools')
+      const previewPrompt = preview.ctx.get('systemPrompt')
+      if (previewTools === undefined || previewPrompt === undefined) return { assembly: baseline, overlaySections }
+      const deny = new Set<string>([...(plan.mask.deny ?? []), ...plan.sources])
+      for (const def of plan.deferredDefinitions) deny.add(def.name)
+      const allow = plan.mask.allow === undefined ? undefined : plan.mask.allow.filter(name => !deny.has(name))
+      const filter = {
+        ...(allow === undefined ? {} : { allow }),
+        ...(deny.size === 0 ? {} : { deny: [...deny] }),
+      }
+      if (filter.allow !== undefined || filter.deny !== undefined) {
+        try { previewTools.restrict(filter) } catch { /* Ignore stale saved tool names during read-only preview. */ }
+      }
+      for (const item of plan.borrowedKept) {
+        try { previewTools.register(item.definition) } catch { /* ignore duplicate */ }
+      }
+      if (plan.sources.length > 0 && plan.guidance.length > 0) {
+        previewPrompt.section({ name: 'codex:tool-policy', order: 1015, text: plan.guidance })
+        overlaySections.add('codex:tool-policy')
+      }
+      if (allDeferred.length > 0) {
+        const allowedNames = new Set(allDeferred.map(def => def.name))
+        if (previewTools.get('activate_tools', previewKey) === undefined) {
+          try { previewTools.register(createActivateToolsDefinition(allowedNames, new Set())) } catch { /* ignore */ }
+        }
+        previewPrompt.section({
+          name: 'codex:deferred-tools',
+          order: 1018,
+          interpolate: false,
+          text: buildDeferredToolsGuidance(allDeferred),
+        })
+        overlaySections.add('codex:deferred-tools')
+      }
+      const rawAssembly = await prompt.assemble({ scope: previewKey })
+      const assembly = suppressCuaInPreview
+        ? { ...rawAssembly, sections: rawAssembly.sections.filter(section => section.name !== CUA_PROMPT_SECTION_NAME) }
+        : rawAssembly
+      return { assembly, overlaySections }
+    } catch {
+      return { assembly: baseline, overlaySections: new Set<string>() }
+    } finally {
+      await preview.dispose()
+    }
   } finally {
-    await preview.dispose()
+    for (const lease of borrowedLeases) {
+      await Promise.resolve(lease[Symbol.asyncDispose]()).catch(() => {})
+    }
   }
 }
 

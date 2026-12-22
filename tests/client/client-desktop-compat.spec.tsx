@@ -227,7 +227,7 @@ for (const { name, runtime, policyServed } of bundleFixtures) {
     })
     ctx.provide('typert', { remotes: { register: (contribution: any) => {
       expect(contribution.descriptors.map((d: any) => d.method)).toEqual([
-        'catalog', 'tools', 'prompts', 'read', 'proModeGet', 'proModeSet', 'updateCheck', 'codexSubagentModels',
+        'catalog', 'tools', 'toolLibrary', 'prompts', 'read', 'proModeGet', 'proModeSet', 'updateCheck', 'codexSubagentModels',
       ])
       return unmount
     } } })
@@ -266,6 +266,15 @@ for (const { name, runtime, policyServed } of bundleFixtures) {
           const { sessionId, enabled } = body.args.input
           proModeSessions.set(sessionId, enabled)
           return { ok: true, value: { enabled } }
+        }
+        if (endpoint === 'codexPresetEditor/toolLibrary') {
+          return {
+            ok: true,
+            value: {
+              presets: [{ id: 'sdk-preset-id', name: 'Readable SDK preset', isDefault: false }],
+              tools: [{ name: 'read', fromPreset: 'sdk-preset-id', description: 'Read file', nativePresets: ['sdk-preset-id'] }],
+            },
+          }
         }
         if (endpoint === 'codexPresetEditor/prompts') {
           expect(body.args.id).toBe('sdk-preset-id')

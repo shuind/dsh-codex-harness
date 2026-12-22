@@ -135,6 +135,7 @@ describe('Codex client settings', () => {
     }
 
     ctx.provide('commandUi', { decorate: (entry: any) => { decoration = entry; return () => {} } })
+    let projectedModel: { next?: { model: string } | null; lastUsed?: { model: string } | null } | undefined
     ctx.provide('sessions', {
       binding: (id: string) => id === 'sess-1' ? {
         session: {
@@ -142,12 +143,22 @@ describe('Codex client settings', () => {
             commands.push(line)
             return nextResult
           },
+          projections: {
+            faceOf: (key: string) => key === 'modelSelection'
+              ? { getSnapshot: () => projectedModel }
+              : undefined,
+          },
         },
       } : undefined,
       scope: (id: string) => id === 'sess-1' ? sessionScope : undefined,
     })
     ctx.provide('locale', { register: () => () => {}, bind: () => (k: string) => k })
     ctx.provide('slots', { inject: () => () => {}, register: () => () => {} })
+    let directoryStatus: 'ready' | 'loading' = 'ready'
+    let activeModel: { provider: string; model: string } = { provider: 'openai', model: 'gpt-5.4' }
+    ctx.provide('modelDirectories' as never, {
+      directoryFor: () => ({ store: { getSnapshot: () => ({ status: directoryStatus, current: activeModel }), subscribe: () => () => {} } }),
+    } as never)
 
     applyWithSettingsApi(ctx, {
       bind: () => ({
@@ -158,6 +169,24 @@ describe('Codex client settings', () => {
       }),
       register: () => () => {},
     })
+
+    // On GPT models, /compact popup picker is active with remote + local options.
+    expect(decoration.available({ sessionId: 'sess-1' })).toBe(true)
+    expect((await decoration.ui.options({ sessionId: 'sess-1' })).map((o: { id: string }) => o.id)).toEqual(['remote', 'local'])
+
+    // On non-GPT models, /compact popup picker disables itself so bare /compact runs directly without showing remote compaction.
+    activeModel = { provider: 'deepseek', model: 'deepseek-chat' }
+    expect(decoration.available({ sessionId: 'sess-1' })).toBe(false)
+    expect((await decoration.ui.options({ sessionId: 'sess-1' })).map((o: { id: string }) => o.id)).toEqual(['local'])
+
+    // Even before modelDirectories becomes ready, fall back to the session's modelSelection projection.
+    directoryStatus = 'loading'
+    projectedModel = { next: { model: 'claude-sonnet-4-5' }, lastUsed: null }
+    expect(decoration.available({ sessionId: 'sess-1' })).toBe(false)
+    projectedModel = { next: { model: 'gpt-5.4' }, lastUsed: null }
+    expect(decoration.available({ sessionId: 'sess-1' })).toBe(true)
+    directoryStatus = 'ready'
+    activeModel = { provider: 'openai', model: 'gpt-5.4' }
 
     // onSelect must return synchronously (void) so popupSelect closes at 0ms even while live.command is pending.
     expect(decoration.ui.onSelect({ id: 'remote', label: 'Remote' }, { sessionId: 'sess-1' })).toBeUndefined()

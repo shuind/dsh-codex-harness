@@ -77,6 +77,7 @@ export interface CodexSettings {
   proModeControlEnabled: boolean
   contextWindowControlEnabled: boolean
   contextWindow?: number
+  contextWindowOverrides?: Record<string, number | null>
   persona?: string
   harnessSourcePrompt?: string
   webSurfacePrompt?: string
@@ -364,15 +365,41 @@ export function applyWithSettingsApi(ctx: Context, api: ClientSettingsApi): void
   const t = ctx.locale.bind(NS)
   const sessionFor = (session: { sessionId: string }): CompactCommandSession | undefined =>
     sessions.binding(session.sessionId)?.session
+  const isRemoteCompactEligible = (session: { sessionId: string }): boolean => {
+    const directories = (ctx as unknown as { get?(key: string): ModelDirectoriesService | undefined }).get?.('modelDirectories')
+    const snap = directories?.directoryFor(session.sessionId)?.store?.getSnapshot()
+    if (snap?.status === 'ready' && typeof snap.current?.model === 'string' && snap.current.model.length > 0) {
+      return isGptModelName(snap.current.model)
+    }
+    const projection = (sessions.binding(session.sessionId)?.session as unknown as {
+      projections?: {
+        faceOf?(key: string): {
+          getSnapshot?(): {
+            next?: { model?: unknown } | null
+            lastUsed?: { model?: unknown } | null
+          } | undefined
+        } | undefined
+      }
+    } | undefined)?.projections?.faceOf?.('modelSelection')?.getSnapshot?.()
+    const projectedModel = projection?.next?.model ?? projection?.lastUsed?.model
+    if (typeof projectedModel === 'string' && projectedModel.length > 0) {
+      return isGptModelName(projectedModel)
+    }
+    return true
+  }
   ctx.effect(() => commandUi.decorate({
     name: 'compact',
-    available: session => sessionFor(session) !== undefined,
+    available: session => sessionFor(session) !== undefined && isRemoteCompactEligible(session),
     ui: {
       kind: 'popupSelect',
-      options: async () => [
-        { id: 'remote', label: t('compactRemote'), detail: t('compactRemoteHint') },
-        { id: 'local', label: t('compactLocal'), detail: t('compactLocalHint') },
-      ],
+      options: async (session) => isRemoteCompactEligible(session)
+        ? [
+          { id: 'remote', label: t('compactRemote'), detail: t('compactRemoteHint') },
+          { id: 'local', label: t('compactLocal'), detail: t('compactLocalHint') },
+        ]
+        : [
+          { id: 'local', label: t('compactLocal'), detail: t('compactLocalHint') },
+        ],
       onSelect: (option, session) => {
         const live = sessionFor(session)
         if (live === undefined) throw new Error('this session is not materialized yet')

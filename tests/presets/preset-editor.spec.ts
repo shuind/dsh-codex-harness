@@ -10,10 +10,10 @@ describe('CodexPresetEditor', () => {
     expect(TYPERT.face).toBe('host')
     expect(TYPERT.package).toBe('@shuind/dsh-codex-harness')
     expect(TYPERT.invocations.map(invocation => invocation.method)).toEqual([
-      'catalog', 'tools', 'prompts', 'read', 'proModeGet', 'proModeSet', 'updateCheck', 'codexSubagentModels',
+      'catalog', 'tools', 'toolLibrary', 'prompts', 'read', 'proModeGet', 'proModeSet', 'updateCheck', 'codexSubagentModels',
     ])
     expect(clientContract.descriptors.map(d => d.method)).toEqual([
-      'catalog', 'tools', 'prompts', 'read', 'proModeGet', 'proModeSet', 'updateCheck', 'codexSubagentModels',
+      'catalog', 'tools', 'toolLibrary', 'prompts', 'read', 'proModeGet', 'proModeSet', 'updateCheck', 'codexSubagentModels',
     ])
     for (const invocation of TYPERT.invocations) {
       expect(typeof invocation.result.create).toBe('function')
@@ -25,7 +25,7 @@ describe('CodexPresetEditor', () => {
   it('marks every editor and session control method for the Typert gateway', () => {
     const service = Object.create(CodexPresetEditor.prototype) as object
     expect(remoteMethods(service).map(method => method.exportName ?? method.method)).toEqual([
-      'catalog', 'tools', 'prompts', 'read', 'proModeGet', 'proModeSet', 'updateCheck', 'codexSubagentModels',
+      'catalog', 'tools', 'toolLibrary', 'prompts', 'read', 'proModeGet', 'proModeSet', 'updateCheck', 'codexSubagentModels',
     ])
   })
 

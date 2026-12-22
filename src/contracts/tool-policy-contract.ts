@@ -8,6 +8,48 @@ export type ReplacementAction = Extract<ToolAction, 'codex-plan' | 'codex-patch'
 export type CodexCapability = 'planToolEnabled' | 'patchToolEnabled'
 export type LegacyCapabilities = Partial<Record<CodexCapability, boolean>>
 
+/** Tools that cannot be borrowed across presets because they belong to a root registry or isolated state machine. */
+export const NON_BORROWABLE_TOOLS: ReadonlySet<string> = new Set([
+  'run_code',
+  'enter_plan_mode',
+  'exit_plan_mode',
+  'activate_tools',
+  'cua',
+  'cua_run_code',
+])
+
+/** Cross-preset tool library entry: borrow `name` from `fromPreset` into each preset in `presets`. */
+export interface ToolAdditionRule {
+  readonly name: string
+  readonly fromPreset: string
+  readonly presets: readonly string[]
+}
+
+export interface ToolLibraryPresetSummary {
+  readonly id: string
+  readonly name: string
+  readonly isDefault: boolean
+}
+
+export interface ToolLibraryEntry {
+  readonly name: string
+  readonly fromPreset: string
+  readonly description: string
+  /** Presets that already natively register this exact tool implementation. */
+  readonly nativePresets: readonly string[]
+  /** Presets that already natively register a different implementation with the same name. */
+  readonly conflictPresets?: readonly string[]
+  /** True when another distinct implementation with the same name also appears in the library. */
+  readonly distinctVariant?: boolean
+  /** Optional peer tools expected by this tool (e.g. `inspect` uses `read` and `grep`). */
+  readonly requires?: readonly string[]
+}
+
+export interface ToolLibraryCatalog {
+  readonly presets: readonly ToolLibraryPresetSummary[]
+  readonly tools: readonly ToolLibraryEntry[]
+}
+
 /** Ownership metadata, not a promise that `keep` admits a locally disabled tool. */
 export interface CodexToolMetadata {
   readonly capability: CodexCapability
@@ -56,6 +98,7 @@ export interface PresetToolEntry {
   readonly conditional: boolean
   readonly defaultDeferred?: boolean
   readonly defaultHidden?: boolean
+  readonly addedFromPreset?: string
   readonly replacements: readonly PresetToolReplacement[]
   readonly codexTool?: CodexToolMetadata
 }

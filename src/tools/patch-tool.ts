@@ -266,26 +266,18 @@ export function presentPatchCall(input: string): ToolCallView {
   }
 }
 
-export function registerPatchTool(
+export function buildPatchToolDefinition(
   ctx: Context,
   currentSettings: () => CodexSettings,
-  presetEnabled = true,
+  metadata: { readonly capability: 'patchToolEnabled'; readonly presetEnabled: boolean; readonly presetOverridesLegacy?: boolean },
   authority?: boolean,
-  presetOverridesLegacy = false,
-): () => void {
-  const tools = ctx.get('tools')
-  if (tools === undefined) throw new Error('Codex patch tools require ctx.tools')
+) {
   const fs = ctx.get('fs') ?? (ctx as { fs?: Context['fs'] }).fs
   if (fs === undefined) throw new Error('Codex patch tools require ctx.fs')
   if (fs.sandboxMode !== undefined && ctx.get('sandboxPolicy') === undefined) {
     throw new Error('Codex patch tools: a sandboxing filesystem requires ctx.sandboxPolicy')
   }
-  const metadata = {
-    capability: 'patchToolEnabled' as const,
-    presetEnabled,
-    ...(presetOverridesLegacy ? { presetOverridesLegacy: true } : {}),
-  }
-  const definition = defineTool({
+  return defineTool({
     name: 'apply_patch',
     description: APPLY_PATCH_DESCRIPTION,
     parameters: {
@@ -328,5 +320,22 @@ export function registerPatchTool(
       return view.card === 'diff' ? { card: 'diff', title: view.title, diffs: view.diffs } : undefined
     },
   })
+}
+
+export function registerPatchTool(
+  ctx: Context,
+  currentSettings: () => CodexSettings,
+  presetEnabled = true,
+  authority?: boolean,
+  presetOverridesLegacy = false,
+): () => void {
+  const tools = ctx.get('tools')
+  if (tools === undefined) throw new Error('Codex patch tools require ctx.tools')
+  const metadata = {
+    capability: 'patchToolEnabled' as const,
+    presetEnabled,
+    ...(presetOverridesLegacy ? { presetOverridesLegacy: true } : {}),
+  }
+  const definition = buildPatchToolDefinition(ctx, currentSettings, metadata, authority)
   return registerConditionalCodexTool(ctx, definition, metadata, currentSettings, authority)
 }

@@ -5,12 +5,16 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { RemoteResult, TypertClientRemote } from '@deepseek-ai/dsh-typert-protocol'
 import {
   contextPresetsForBounds,
+  contextWindowRouteKey,
   formatCompactTokens,
+  isGptModelId,
   isOfficialOpenAiApiRoute,
+  nextOpenAICodexOverrides,
   OPENAI_CODEX_MODEL_CATALOG_PATH,
   OPENAI_CODEX_MODEL_LIMITS,
   OPENAI_CODEX_PROVIDER,
   parseCustomContextInput,
+  resolveConfiguredContextWindow,
   resolveContextWindowBounds,
   supportsApiProMode,
 } from '../contracts/ui-contracts.ts'
@@ -24,7 +28,7 @@ import type {
   PresetCatalog,
   PresetDefinitionDocument,
 } from '../contracts/ui-contracts.ts'
-import type { PresetPromptCatalog, PresetToolCatalog } from '../contracts/tool-policy-contract.ts'
+import type { PresetPromptCatalog, PresetToolCatalog, ToolLibraryCatalog } from '../contracts/tool-policy-contract.ts'
 import type { HarnessUpdateResult } from '../contracts/update.ts'
 import { readPresetWithRetry } from './preset-requests.ts'
 
@@ -32,6 +36,7 @@ export interface PresetClientRemote extends TypertClientRemote {
   codexPresetEditor: {
     catalog(): Promise<RemoteResult<PresetCatalog>>
     tools?(id: string): Promise<RemoteResult<PresetToolCatalog>>
+    toolLibrary?(): Promise<RemoteResult<ToolLibraryCatalog>>
     prompts?(id: string): Promise<RemoteResult<PresetPromptCatalog>>
     read(id: string): Promise<RemoteResult<PresetDefinitionDocument>>
     proModeGet?(sessionId: string): Promise<RemoteResult<{ enabled: boolean }>>
@@ -127,8 +132,7 @@ export function PresetDefinitionCard({
 
 const NOOP_SUBSCRIBE = () => () => {}
 
-export const isGptModelName = (model: unknown): model is string =>
-  typeof model === 'string' && /(?:^|\/)(?:gpt|chatgpt)(?:[-_.]|\d|$)/i.test(model)
+export const isGptModelName = (model: unknown): model is string => isGptModelId(model)
 
 export function useModelDirectory(modelDirectory: ModelDirectoryStore | undefined): ModelDirectorySnapshot | undefined {
   const subscribe = useCallback(
@@ -204,19 +208,30 @@ export interface ContextControlProps extends PropsLocale<'codex'> {
   unsetSetting: (field: string) => Promise<void>
   modelDirectory?: ModelDirectoryStore | undefined
   getCodexConnectScope?: (() => CodexConnectScope | undefined) | undefined
+  getLlmProvidersScope?: (() => LlmProvidersScope | undefined) | undefined
 }
 
 export function ContextWindowControl(props: ContextControlProps) {
-  const { useSettings, setSetting, unsetSetting, modelDirectory, getCodexConnectScope, t } = props
+  const { useSettings, setSetting, unsetSetting, modelDirectory, getCodexConnectScope, getLlmProvidersScope, t } = props
   const dirSnapshot = useModelDirectory(modelDirectory)
   const settings = useSettings(state => state) as {
-    value?: { contextWindow?: number; contextWindowControlEnabled?: boolean }
+    value?: {
+      contextWindow?: number
+      contextWindowOverrides?: Record<string, number | null>
+      contextWindowControlEnabled?: boolean
+    }
+    base?: {
+      contextWindow?: number
+      contextWindowOverrides?: Record<string, number | null>
+    }
     writable: boolean
   }
   const hasDirectory = modelDirectory !== undefined
   const provider = dirSnapshot?.current?.provider
   const currentModel = dirSnapshot?.current?.model
-  const eligible = hasDirectory ? dirSnapshot?.status === 'ready' && isGptModelName(currentModel) : true
+  const eligible = hasDirectory
+    ? dirSnapshot?.status === 'ready' && typeof currentModel === 'string' && currentModel.length > 0
+    : true
   const isCodexConnect = hasDirectory && eligible && provider === OPENAI_CODEX_PROVIDER
   const connectScope = isCodexConnect ? getCodexConnectScope?.() : undefined
   const subscribeConnect = useCallback(
@@ -225,6 +240,14 @@ export function ContextWindowControl(props: ContextControlProps) {
   )
   const getConnectSnapshot = useCallback(() => connectScope?.getSnapshot(), [connectScope])
   const connectSnap = useSyncExternalStore(subscribeConnect, getConnectSnapshot, getConnectSnapshot)
+
+  const providersScope = eligible && !isCodexConnect ? getLlmProvidersScope?.() : undefined
+  const subscribeProviders = useCallback(
+    (listener: () => void) => providersScope !== undefined ? providersScope.subscribe(listener) : NOOP_SUBSCRIBE(),
+    [providersScope],
+  )
+  const getProvidersSnapshot = useCallback(() => providersScope?.getSnapshot(), [providersScope])
+  const providersMap = useSyncExternalStore(subscribeProviders, getProvidersSnapshot, getProvidersSnapshot)
 
   const [open, setOpen] = useState(false)
   const [customInput, setCustomInput] = useState('')
@@ -285,13 +308,15 @@ export function ContextWindowControl(props: ContextControlProps) {
   if (!(settings.value?.contextWindowControlEnabled ?? true) || !eligible) return null
   if (isCodexConnect && connectSnap?.status === 'unavailable') return null
 
-  const bounds = resolveContextWindowBounds(provider, currentModel, dynamicCatalog)
+  const bounds = resolveContextWindowBounds(provider, currentModel, dynamicCatalog, providersMap)
   const rawConnectOverride = isCodexConnect && typeof currentModel === 'string'
     ? connectSnap?.overrides?.[currentModel]
     : undefined
   const overrideTokens = isCodexConnect
     ? (typeof rawConnectOverride === 'number' && rawConnectOverride > 0 ? rawConnectOverride : undefined)
-    : settings.value?.contextWindow
+    : hasDirectory
+      ? resolveConfiguredContextWindow(settings.value, provider, currentModel)
+      : settings.value?.contextWindow
   const effectiveTokens = overrideTokens ?? bounds.defaultTokens
   const writable = isCodexConnect ? connectSnap?.writable !== false : settings.writable !== false
   const label = effectiveTokens !== undefined ? formatCompactTokens(effectiveTokens) : t('contextShortDefault')
@@ -302,6 +327,24 @@ export function ContextWindowControl(props: ContextControlProps) {
     if (isCodexConnect) {
       if (connectScope !== undefined && typeof currentModel === 'string') {
         void connectScope.setModelOverride(currentModel, tokens).catch(() => {})
+      }
+    } else if (typeof provider === 'string' && provider.length > 0 && typeof currentModel === 'string' && currentModel.length > 0) {
+      const routeKey = contextWindowRouteKey(provider, currentModel)
+      const needsLegacyMask = tokens === undefined
+        && isGptModelName(currentModel)
+        && typeof settings.value?.contextWindow === 'number'
+      const next = nextOpenAICodexOverrides(
+        settings.value?.contextWindowOverrides,
+        needsLegacyMask
+          ? { ...settings.base?.contextWindowOverrides, [routeKey]: settings.value!.contextWindow! }
+          : settings.base?.contextWindowOverrides,
+        routeKey,
+        tokens,
+      )
+      if (next === undefined) {
+        void unsetSetting('contextWindowOverrides').catch(() => {})
+      } else {
+        void setSetting('contextWindowOverrides', next).catch(() => {})
       }
     } else if (tokens === undefined) {
       void unsetSetting('contextWindow').catch(() => {})
@@ -348,7 +391,7 @@ export function ContextWindowControl(props: ContextControlProps) {
         style={{ bottom: anchorRect?.bottom ?? 48, right: anchorRect?.right ?? 16 }}
       >
         <style>{contextMenuCss}</style>
-        <div className="codex-ctx-head">{`${currentModel ?? 'GPT'} · ≤${formatCompactTokens(bounds.maxTokens)}`}</div>
+        <div className="codex-ctx-head">{`${currentModel ?? 'Model'} · ≤${formatCompactTokens(bounds.maxTokens)}`}</div>
         <button
           type="button" role="menuitemradio" className="codex-ctx-item"
           aria-checked={overrideTokens === undefined} disabled={!writable} onClick={() => applyBudget(undefined)}

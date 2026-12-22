@@ -4,8 +4,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
 import type { Session, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { TokenMeasurement } from '@deepseek-ai/dsh-token-meter'
-import { isGptModel } from '../contracts/settings.ts'
 import type { CodexSettings } from '../contracts/settings.ts'
+import { resolveConfiguredContextWindow } from '../contracts/ui-contracts.ts'
 
 const UPSTREAM_HEADROOM_FLOOR = 80_000
 const DEFAULT_SMALL_THRESHOLD_RATIO = 0.8
@@ -66,7 +66,7 @@ async function compactSmallWindowIfNeeded(
 ): Promise<void> {
   const provider = header.config?.provider
   const model = header.config?.model
-  if (typeof provider !== 'string' || typeof model !== 'string' || !isGptModel(model)) return
+  if (typeof provider !== 'string' || typeof model !== 'string' || model.length === 0) return
 
   const agentCtx = agent.ctx ?? ctx
   const agentPresets = (ctx as unknown as {
@@ -84,9 +84,10 @@ async function compactSmallWindowIfNeeded(
   } | undefined
   const info = await llm?.resolveModelInfo?.(provider, model, signal)
   const headerWindow = typeof header.config?.contextWindow === 'number' ? header.config.contextWindow : undefined
+  const configuredWindow = resolveConfiguredContextWindow(currentSettings(), provider, model)
   const effectiveWindow = provider === 'openai-codex'
     ? info?.context?.contextWindow
-    : (currentSettings().contextWindow ?? headerWindow ?? info?.context?.contextWindow)
+    : (configuredWindow ?? headerWindow ?? info?.context?.contextWindow)
   if (typeof effectiveWindow !== 'number'
     || !Number.isSafeInteger(effectiveWindow)
     || effectiveWindow <= 0

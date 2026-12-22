@@ -77,6 +77,7 @@ export const presetToolCatalogSchema = z.object({
     conditional: z.boolean(),
     defaultDeferred: z.boolean().optional(),
     defaultHidden: z.boolean().optional(),
+    addedFromPreset: z.string().optional(),
     codexTool: z.object({
       capability: z.enum(['planToolEnabled', 'patchToolEnabled']),
       presetEnabled: z.boolean(),
@@ -88,6 +89,23 @@ export const presetToolCatalogSchema = z.object({
       available: z.boolean(),
       reason: z.enum(['conditional', 'target-exists']).optional(),
     })),
+  })),
+})
+
+export const toolLibraryCatalogSchema = z.object({
+  presets: z.array(z.object({
+    id: z.string(),
+    name: z.string(),
+    isDefault: z.boolean(),
+  })),
+  tools: z.array(z.object({
+    name: z.string(),
+    fromPreset: z.string(),
+    description: z.string(),
+    nativePresets: z.array(z.string()),
+    conflictPresets: z.array(z.string()).optional(),
+    distinctVariant: z.boolean().optional(),
+    requires: z.array(z.string()).optional(),
   })),
 })
 
@@ -144,6 +162,7 @@ export function buildPresetEditorDescriptors(): readonly InvocationDescriptor[] 
   return [
     descriptor('catalog', undefined, z.unknown(), presetCatalogSchema),
     descriptor('tools', 'id', presetIdSchema, presetToolCatalogSchema),
+    descriptor('toolLibrary', undefined, z.unknown(), toolLibraryCatalogSchema),
     descriptor('prompts', 'id', presetIdSchema, presetPromptCatalogSchema),
     descriptor('read', 'id', presetIdSchema, presetDefinitionSchema),
     descriptor('proModeGet', 'sessionId', proModeSessionIdSchema, proModeStateSchema),

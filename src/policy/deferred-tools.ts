@@ -22,6 +22,8 @@ export interface DeferredToolDescriptor {
 export interface DeferredToolsOverlayOptions {
   /** Dynamic Agent-own tools (e.g. `cua_run_code`) deferred via `AgentOwnToolFilter`. */
   readonly agentOwnDeferred?: readonly DeferredToolDescriptor[]
+  /** Cross-preset borrowed tools registered directly in deferred mode (not inherited from upstream). */
+  readonly borrowedDeferred?: readonly ToolDefinition[]
   /** Exact tool names hidden via `AgentOwnToolFilter`. */
   readonly agentOwnHidden?: ReadonlySet<string>
   /** Default allowlist for Agent-own tools (e.g. Freehand's `bash`/`pwsh`). */
@@ -369,10 +371,16 @@ export function* yieldDeferredToolsOverlay(
 ): Generator<() => void, void, unknown> {
   const sorted = [...definitions].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
   const inheritedNames = new Set(sorted.map(def => def.name))
-  const agentOwnSorted = [...(options.agentOwnDeferred ?? [])]
-    .filter(item => !inheritedNames.has(item.name))
+  const borrowedSorted = [...(options.borrowedDeferred ?? [])]
+    .filter(def => !inheritedNames.has(def.name))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-  const allDescriptors: DeferredToolDescriptor[] = [...sorted, ...agentOwnSorted]
+  const includedDefinitions = [...sorted, ...borrowedSorted]
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  const includedNames = new Set(includedDefinitions.map(def => def.name))
+  const agentOwnSorted = [...(options.agentOwnDeferred ?? [])]
+    .filter(item => !includedNames.has(item.name))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  const allDescriptors: DeferredToolDescriptor[] = [...includedDefinitions, ...agentOwnSorted]
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
   if (allDescriptors.length === 0) return
   const activated = new Set<string>()
@@ -388,10 +396,10 @@ export function* yieldDeferredToolsOverlay(
     const touched = lastTouchTurn.get(name)
     return touched === undefined || currentTurn - touched > DEFERRED_RECENT_TURN_WINDOW
   }
-  if (sorted.length > 0) {
+  if (includedDefinitions.length > 0) {
     const wrappedByName = new Map<string, ToolDefinition>()
     const wrappedList: ToolDefinition[] = []
-    for (const definition of sorted) {
+    for (const definition of includedDefinitions) {
       const wrapped = wrapDeferredExecution(definition, touch)
       wrappedByName.set(definition.name, wrapped)
       wrappedList.push(wrapped)
@@ -407,7 +415,9 @@ export function* yieldDeferredToolsOverlay(
         return wrappedList.filter(def => activated.has(def.name))
       },
     }
-    yield tools.restrict({ deny: sorted.map(def => def.name) })
+    if (sorted.length > 0) {
+      yield tools.restrict({ deny: sorted.map(def => def.name) })
+    }
     yield tools.include(deferredSource)
   }
   const agentOwnDeferredNames = new Set(agentOwnSorted.map(item => item.name))
@@ -419,6 +429,7 @@ export function* yieldDeferredToolsOverlay(
   if (needsAgentOwnFilter) {
     const explicitlyAdmitted = new Set<string>(options.agentOwnExplicitlyAdmitted ?? [])
     explicitlyAdmitted.add(ACTIVATE_TOOLS_NAME)
+    for (const def of borrowedSorted) explicitlyAdmitted.add(def.name)
     yield registerAgentOwnToolFilter(agent, {
       ...(options.agentOwnHidden === undefined ? {} : { hidden: options.agentOwnHidden }),
       ...(options.agentOwnAllowedOnly === undefined ? {} : { allowedOnly: options.agentOwnAllowedOnly }),

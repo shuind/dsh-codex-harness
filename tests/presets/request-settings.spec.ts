@@ -175,10 +175,39 @@ describe('Codex request settings', () => {
       model: 'deepseek-chat',
       contextWindow: 64_000,
       serviceTier: 'priority',
-    }, { fast: true, contextWindow: 32_000 })).toEqual({
+    }, { ...CODEX_SETTINGS_ENTRY, fast: true, contextWindow: 32_000 })).toEqual({
       provider: 'relay',
       model: 'deepseek-chat',
     })
+
+    // Per-route contextWindowOverrides applies to non-GPT models without leaking Fast serviceTier or affecting other routes.
+    expect(applyCodexRequestSettings({
+      provider: 'relay',
+      model: 'deepseek-chat',
+      serviceTier: 'priority',
+    }, {
+      ...CODEX_SETTINGS_ENTRY,
+      fast: true,
+      contextWindowOverrides: { 'relay/deepseek-chat': 64_000, 'anthropic/claude-opus-4-6': 200_000 },
+    })).toEqual({
+      provider: 'relay',
+      model: 'deepseek-chat',
+      contextWindow: 64_000,
+    })
+
+    const nonGptSession = createDetachedSessionSync(SessionId('non-gpt-context-projection'))
+    nonGptSession.append('turn/start', { turn: 1 })
+    nonGptSession.append('request/header', {
+      header: { config: { provider: 'deepseek', model: 'deepseek-chat' } },
+      reason: 'initial',
+    })
+    nonGptSession.append('request/context', { provider: 'deepseek', model: 'deepseek-chat', contextWindow: 128_000 })
+    syncCodexContextWindow(nonGptSession, {
+      ...CODEX_SETTINGS_ENTRY,
+      contextWindow: 400_000,
+      contextWindowOverrides: { 'deepseek/deepseek-chat': 64_000 },
+    })
+    expect(nonGptSession.requestContext()?.contextWindow).toBe(64_000)
 
     expect(applyCodexRequestSettings({
       provider: 'openai-codex',

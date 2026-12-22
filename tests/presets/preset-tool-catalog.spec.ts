@@ -7,8 +7,8 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import Tools, { defineTool } from '@deepseek-ai/dsh-tools'
 import * as NativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { mountSessionServices } from '../fixtures/session-helper.ts'
-import { readPresetToolCatalog } from '../../src/presets/preset-tool-catalog.ts'
-import { presetToolCatalogSchema } from '../../src/contracts/preset-editor-schema.ts'
+import { readPresetToolCatalog, readToolLibraryCatalog } from '../../src/presets/preset-tool-catalog.ts'
+import { presetToolCatalogSchema, toolLibraryCatalogSchema } from '../../src/contracts/preset-editor-schema.ts'
 import { registerHybridDefaultDeferredTools } from '../../src/policy/deferred-tools.ts'
 import clientContract from '../../src/contracts/preset-editor-schema.ts'
 import { TYPERT } from '../../src/entries/typert.host.ts'
@@ -157,5 +157,71 @@ describe('read-only preset tool inventory', () => {
     expect(host.parameters[0]!.codec.create().safeParse('').success).toBe(false)
     const sample = { preset: 'x', registeredOnly: true, tools: [] }
     expect(host.result.create().parse(sample)).toEqual(client.result.create().parse(sample))
+  })
+
+  it('aggregates a cross-preset tool library, splits distinct same-name variants, filters non-borrowable tools, and releases leases', async () => {
+    const h = await registryFixture()
+    await h.registry.register({
+      id: 'minimal',
+      plugins: [{ name: h.module, config: { names: ['pwsh', 'enter_plan_mode', 'exit_plan_mode', 'activate_tools', 'cua_run_code'] } }],
+    })
+    await h.registry.register({
+      id: 'hybrid',
+      plugins: [{ name: h.module, config: { names: ['inspect', 'read'] } }],
+    })
+    const library = await readToolLibraryCatalog(h.ctx)
+    expect(toolLibraryCatalogSchema.safeParse(library).success).toBe(true)
+    expect(library.presets.map(p => p.id)).toEqual(['first', 'hybrid', 'minimal', 'second'])
+
+    const toolNames = library.tools.map(item => item.name)
+    expect(toolNames).not.toContain('enter_plan_mode')
+    expect(toolNames).not.toContain('exit_plan_mode')
+    expect(toolNames).not.toContain('activate_tools')
+    expect(toolNames).not.toContain('cua_run_code')
+
+    // Identical `read` across `first` and `hybrid` is deduplicated into one entry with both native presets.
+    const readEntries = library.tools.filter(item => item.name === 'read')
+    expect(readEntries).toHaveLength(1)
+    expect(readEntries[0]).toMatchObject({
+      name: 'read',
+      fromPreset: 'first',
+      nativePresets: ['first', 'hybrid'],
+    })
+    expect(readEntries[0]?.distinctVariant).toBeUndefined()
+
+    // `inspect` advertises its peer prerequisites.
+    expect(library.tools.find(item => item.name === 'inspect')).toMatchObject({
+      fromPreset: 'hybrid',
+      nativePresets: ['hybrid'],
+      requires: ['read', 'grep'],
+    })
+
+    // Borrowed tools targeting `minimal` appear in `readPresetToolCatalog('minimal')` tagged with `addedFromPreset`.
+    h.ctx.provide('codexToolPolicy', {
+      enabled: () => undefined,
+      additionsFor: (preset: string) => preset === 'minimal'
+        ? [
+          { name: 'read', fromPreset: 'first' },
+          { name: 'pwsh', fromPreset: 'first' }, // already native in minimal — skipped
+          { name: 'other', fromPreset: 'second' },
+        ]
+        : [],
+    } as never)
+    const minimalCatalog = await readPresetToolCatalog(h.ctx, 'minimal')
+    expect(minimalCatalog.tools.find(row => row.name === 'read')).toMatchObject({
+      name: 'read',
+      conditional: false,
+      addedFromPreset: 'first',
+    })
+    expect(minimalCatalog.tools.find(row => row.name === 'other')).toMatchObject({
+      name: 'other',
+      addedFromPreset: 'second',
+    })
+    expect(minimalCatalog.tools.find(row => row.name === 'pwsh')?.addedFromPreset).toBeUndefined()
+    expect(presetToolCatalogSchema.safeParse(minimalCatalog).success).toBe(true)
+
+    // Unregistering a preset after library scan releases all generations cleanly.
+    await h.first()
+    expect(h.registry.inspectCompositions().some(row => row.id === 'first')).toBe(false)
   })
 })

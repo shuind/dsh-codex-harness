@@ -441,4 +441,46 @@ describe('Codex compaction context capacity', () => {
     } as never, async () => undefined)
     expect(compactRegion).toHaveBeenCalledOnce()
   })
+
+  it('compacts non-GPT sessions using per-route contextWindowOverrides in both CodexCompactionEngine and small-window bridge', async () => {
+    const ctx = await compactionCtx()
+    const session = sessionWithDurableContext(64_000)
+    session.append('request/header', { header: { config: { provider: 'deepseek', model: 'deepseek-chat' } }, reason: 'initial' })
+    let totalTokens = 55_000
+    const settings = {
+      ...CODEX_SETTINGS_ENTRY,
+      contextWindow: 400_000,
+      contextWindowOverrides: { 'deepseek/deepseek-chat': 64_000 },
+    }
+    ctx.provide('codexPreferences', { current: () => settings } as never)
+    ctx.provide('llm', { resolveModelInfo: async () => ({ provider: 'deepseek', id: 'deepseek-chat', name: 'DeepSeek', context: { contextWindow: 128_000 } }) } as never)
+    ctx.provide('tokenMeter', { measure: () => pressureMeasurement(session, totalTokens) } as never)
+
+    const compact = new CodexCompactionEngine(ctx, { auto: false, compactionRetries: 0 })
+    const compactRegion = vi.spyOn(compact, 'compactRegion').mockImplementation(async () => { totalTokens = 10_000; return {} as never })
+    await expect(compact.compactIfNeeded(
+      { session, options: { provider: 'deepseek', model: 'deepseek-chat' } } as never,
+      'pressure',
+      new AbortController().signal,
+    )).resolves.toEqual({})
+    expect(compactRegion).toHaveBeenCalledOnce()
+
+    const upstreamCtx = await compactionCtx()
+    const upstreamSession = sessionWithDurableContext(64_000)
+    upstreamSession.append('request/header', { header: { config: { provider: 'deepseek', model: 'deepseek-chat' } }, reason: 'initial' })
+    let upstreamTokens = 56_000
+    upstreamCtx.provide('llm', { resolveModelInfo: async () => ({ provider: 'deepseek', id: 'deepseek-chat', name: 'DeepSeek', context: { contextWindow: 128_000 } }) } as never)
+    upstreamCtx.provide('tokenMeter', { measure: () => pressureMeasurement(upstreamSession, upstreamTokens) } as never)
+
+    const upstream = new BasicCompactionEngine(upstreamCtx, { auto: true, compactionRetries: 0 })
+    const upstreamCompactRegion = vi.spyOn(upstream, 'compactRegion').mockImplementation(async () => { upstreamTokens = 10_000; return {} as never })
+    installSmallWindowCompaction(upstreamCtx, () => settings, new WeakMap())
+
+    await upstreamCtx.waterfall('agent/pre-step', {
+      agent: { ctx: upstreamCtx, session: upstreamSession },
+      modelSelection: { provider: 'deepseek', model: 'deepseek-chat' },
+      signal: new AbortController().signal,
+    } as never, async () => undefined)
+    expect(upstreamCompactRegion).toHaveBeenCalledOnce()
+  })
 })

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.14 (2026-12-22)
+
+- **新增跨预设「工具库」（按工具管理目标预设数组）**：
+  - 在「设置 → Codex Harness」新增与「预设方案」「全局设置」并列的「**工具库**」标签页（`src/client/tool-library.tsx`）及对称 Host/Client RPC `codexPresetEditor/toolLibrary`。
+  - 汇总全环境健康预设中的可借用工具（自动过滤 `run_code`、`enter_plan_mode` / `exit_plan_mode`、`activate_tools`、`cua` / `cua_run_code`），相同实现按工具名去重、同名不同实现（如 Codex 版与原生版 `apply_patch`）拆条并做同预设互斥；每行直接展示各预设芯片（`原生` 锁定、`已有同名` 禁用、未自带预设一键增删）。
+  - `codex-tool-policy` 配置顶层新增可选 `additions: Array<{ name, fromPreset, presets }>`，运行时通过 `agentPresets.acquireScope(fromPreset)` 按需持有租约并在 Agent 销毁 / 插件卸载时释放；支持空白会话切预设、C-H 自有 `apply_patch` / `update_plan` 显式授权借用，以及补挂到 Freehand 等 `allowedOnly` 预设。
+  - 补挂后的工具自动同步出现在对应预设的「预设方案」工具目录（标明 `来自 <预设>`）与提示词预览中，可独立设置 `启用 / 延迟（含 activate_tools 与压缩后冷回收）/ 隐藏`。
+- **开放非 GPT 模型的自定义上下文窗口**：
+  - 取消输入框快捷上下文控件与运行时同步中的 GPT 限制，按 `provider/model` 路由键将自定义上限写入隐藏的 `contextWindowOverrides`（保留旧标量 `contextWindow` 对 GPT 的兼容与 `openai-codex` 走 Codex Connect 的隔离），并联动小窗口自动压缩桥接与清零时恢复模型默认容量。
+- **修复非 GPT 模型 `/compact` 仍展示与允许远程压缩的问题**：
+  - 客户端 `/compact` 弹窗装饰器在非 GPT 模型下自动停用（同时回退读取 `modelSelection` projection），点击或回车 `/compact` 一步直接执行本地摘要压缩。
+  - 宿主按 Agent 当前模型动态注册 `/compact` 定义：非 GPT 模型隐藏 `[remote|local]` 参数提示并拦截手动 `/compact remote`；会话在 GPT 与非 GPT 模型间切换时自动监听 `session/event` 热替换命令定义。
+
 ## 0.3.13 (2026-12-20)
 
 - **修复 Windows 下 Codex 混合模式文件链接提示词导致预览报“文件不存在”的问题**：

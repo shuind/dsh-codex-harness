@@ -7,8 +7,9 @@ import type { CompactionResult, CompactionTrigger } from '@deepseek-ai/dsh-compa
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-llm'
-import { CODEX_SETTINGS_NAMESPACE, isGptModel, readHostSettings } from '../contracts/settings.ts'
+import { CODEX_SETTINGS_NAMESPACE, readHostSettings } from '../contracts/settings.ts'
 import type { CodexSettings } from '../contracts/settings.ts'
+import { resolveConfiguredContextWindow } from '../contracts/ui-contracts.ts'
 
 type LlmService = NonNullable<Context['llm']>
 type CodexGenerateOptions = GenerateOptions & { contextWindow?: number }
@@ -51,19 +52,16 @@ interface ConfiguredContextWindow {
   value?: number
 }
 
-/** Read the live Codex capacity without requiring a custom LLM service API. */
-function configuredContextWindow(ctx: Context): ConfiguredContextWindow {
+/** Read the live custom context capacity without requiring a custom LLM service API. */
+function configuredContextWindow(ctx: Context, provider: string, model: string): ConfiguredContextWindow {
   const settings = ctx.get('settings') as { describe?: unknown } | undefined
   const preferences = ctx.get('codexPreferences') as { current?: unknown } | undefined
   if (settings?.describe === undefined && preferences?.current === undefined) return { available: false }
-  const value = readHostSettings<Pick<CodexSettings, 'contextWindow'>>(ctx, CODEX_SETTINGS_NAMESPACE)
+  const value = readHostSettings<Pick<CodexSettings, 'contextWindow' | 'contextWindowOverrides'>>(ctx, CODEX_SETTINGS_NAMESPACE)
+  const resolved = resolveConfiguredContextWindow(value, provider, model)
   return {
     available: true,
-    ...value?.contextWindow !== undefined
-    && Number.isSafeInteger(value.contextWindow)
-    && value.contextWindow > 0
-      ? { value: value.contextWindow }
-      : {},
+    ...resolved !== undefined ? { value: resolved } : {},
   }
 }
 
@@ -89,9 +87,7 @@ function activeContextWindow(
   if (provider === 'openai-codex') return undefined
   const session = activeSession.getStore()
   const requestContext = session?.requestContext()
-  const configured = isGptModel(model)
-    ? configuredContextWindow(ctx)
-    : { available: false }
+  const configured = configuredContextWindow(ctx, provider, model)
   // A live setting must win before the old request header: automatic pressure
   // runs before the next request rebuilds that header.
   return configured.available

@@ -16,6 +16,7 @@ import {
   OPENAI_CODEX_MODEL_LIMITS,
   OPENAI_CODEX_PROVIDER,
   OPENAI_CODEX_SETTINGS_NAMESPACE,
+  resolveConfiguredContextWindow,
 } from '../contracts/ui-contracts.ts'
 import { CodexPresetEditor } from './preset-editor.ts'
 
@@ -196,20 +197,54 @@ function appendRequestContextWindow(
   })
 }
 
-export function syncCodexContextWindow(session: Session, contextWindow: number | undefined): void {
-  if (contextWindow === undefined
-    || !Number.isSafeInteger(contextWindow)
-    || contextWindow <= 0
-    || !hasOpenTurn(session)) return
+export function syncCodexContextWindow(
+  session: Session,
+  settingsOrWindow: number | CodexSettings | undefined,
+): void {
+  if (!hasOpenTurn(session)) return
   const config = session.requestHeader()?.config as {
     provider?: unknown
     model?: unknown
   } | undefined
   if (typeof config?.provider !== 'string'
     || config.provider === OPENAI_CODEX_PROVIDER
-    || typeof config.model !== 'string'
-    || !isGptModel(config.model)) return
+    || typeof config.model !== 'string') return
+
+  const contextWindow = typeof settingsOrWindow === 'number'
+    ? (isGptModel(config.model) ? settingsOrWindow : undefined)
+    : settingsOrWindow !== undefined && typeof settingsOrWindow === 'object'
+      ? resolveConfiguredContextWindow(settingsOrWindow, config.provider, config.model)
+      : undefined
+  if (contextWindow === undefined
+    || !Number.isSafeInteger(contextWindow)
+    || contextWindow <= 0) return
   appendRequestContextWindow(session, config.provider, config.model, contextWindow)
+}
+
+/** Restore the model's native default capacity on an open turn when a custom override is cleared. */
+function syncDefaultTurnContextIfCleared(ctx: Context, session: Session, settings: CodexSettings): void {
+  if (!hasOpenTurn(session)) return
+  const config = session.requestHeader()?.config as { provider?: unknown; model?: unknown } | undefined
+  if (typeof config?.provider !== 'string'
+    || config.provider === OPENAI_CODEX_PROVIDER
+    || typeof config.model !== 'string') return
+  if (resolveConfiguredContextWindow(settings, config.provider, config.model) !== undefined) return
+  const provider = config.provider
+  const model = config.model
+  const llm = ctx.get('llm') as {
+    resolveModelInfo?: (p: string, m: string) => Promise<{ context?: { contextWindow?: number }; contextWindow?: number } | undefined>
+      | { context?: { contextWindow?: number }; contextWindow?: number }
+      | undefined
+  } | undefined
+  if (typeof llm?.resolveModelInfo !== 'function') return
+  void Promise.resolve(llm.resolveModelInfo(provider, model)).then(info => {
+    const fallback = info?.context?.contextWindow ?? info?.contextWindow
+    if (typeof fallback !== 'number' || !Number.isSafeInteger(fallback) || fallback <= 0) return
+    if (!hasOpenTurn(session)) return
+    const latest = session.requestHeader()?.config as { provider?: unknown; model?: unknown } | undefined
+    if (latest?.provider !== provider || latest?.model !== model) return
+    appendRequestContextWindow(session, provider, model, fallback)
+  }).catch(() => {})
 }
 
 /** Keep open Codex Connect turns aligned with per-model `llm-openai-codex` overrides. */
@@ -233,10 +268,11 @@ export function syncOpenAICodexTurnContext(ctx: Context, session: Session): void
   appendRequestContextWindow(session, OPENAI_CODEX_PROVIDER, config.model, effective)
 }
 
-/** Keep the official context meter synchronized with a live Codex override. */
+/** Keep the official context meter synchronized with live custom context overrides. */
 export function installCodexContextProjection(ctx: Context, current: () => CodexSettings): void {
-  const sync = (session: Session, contextWindow = current().contextWindow): void => {
-    syncCodexContextWindow(session, contextWindow)
+  const sync = (session: Session, settings = current(), restoreDefaultOnClear = false): void => {
+    syncCodexContextWindow(session, settings)
+    if (restoreDefaultOnClear) syncDefaultTurnContextIfCleared(ctx, session, settings)
   }
   const pending = new WeakSet<Session>()
   const syncAfterPublication = (session: Session): void => {
@@ -254,8 +290,8 @@ export function installCodexContextProjection(ctx: Context, current: () => Codex
     const sessions = ctx.get('sessions') as { list?: () => readonly Session[] } | undefined
     return sessions?.list?.() ?? []
   }
-  const syncAll = (contextWindow = current().contextWindow): void => {
-    for (const session of listSessions()) sync(session, contextWindow)
+  const syncAll = (settings = current(), restoreDefaultOnClear = false): void => {
+    for (const session of listSessions()) sync(session, settings, restoreDefaultOnClear)
   }
   ctx.on('session/event', (session, event) => {
     // Session.append() rejects nested appends until every observer returns.
@@ -266,7 +302,7 @@ export function installCodexContextProjection(ctx: Context, current: () => Codex
   // store publication boundary as well.
   ctx.on('session/created', syncAfterPublication)
   ctx.on('settings/document-updated', ns => {
-    if (ns === CODEX_SETTINGS_NAMESPACE) syncAll()
+    if (ns === CODEX_SETTINGS_NAMESPACE) syncAll(current(), true)
     else if (ns === OPENAI_CODEX_SETTINGS_NAMESPACE) {
       for (const session of listSessions()) syncOpenAICodexTurnContext(ctx, session)
     }
@@ -274,7 +310,7 @@ export function installCodexContextProjection(ctx: Context, current: () => Codex
   syncAll()
 }
 
-/** Apply the live Codex controls to one agent request without leaking them to other routes. */
+/** Apply live context overrides (any non-Codex-Connect model) and Fast tier (GPT-only) without leaking across routes. */
 export function applyCodexRequestSettings(
   request: CodexRequestConfig,
   settings: CodexSettings,
@@ -284,11 +320,13 @@ export function applyCodexRequestSettings(
     serviceTier: _inheritedServiceTier,
     ...withoutCodexControls
   } = request
-  if (request.provider === 'openai-codex' || !isGptModel(request.model)) return withoutCodexControls
+  if (request.provider === OPENAI_CODEX_PROVIDER) return withoutCodexControls
+  const contextWindow = resolveConfiguredContextWindow(settings, request.provider, request.model)
+  const applyFast = isGptModel(request.model) && settings.fast
   return {
     ...withoutCodexControls,
-    ...settings.contextWindow === undefined ? {} : { contextWindow: settings.contextWindow },
-    ...settings.fast ? { serviceTier: 'priority' } : {},
+    ...contextWindow === undefined ? {} : { contextWindow },
+    ...applyFast ? { serviceTier: 'priority' } : {},
   }
 }
 

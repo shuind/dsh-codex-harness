@@ -24,12 +24,15 @@ import {
   adaptConfigForm,
   bindCodexConnectScope,
   bindLlmProvidersScope,
+  invalidatePresetPrompts,
   invalidatePresetTools,
+  invalidateToolLibrary,
   requestCodexSubagentModels,
   saveDesktopSettings,
 } from './preset-requests.ts'
 import type { DesktopConfigForm, DesktopSettingsContext } from './preset-requests.ts'
 import type { LlmProvidersScope } from '../contracts/ui-contracts.ts'
+import { ToolLibrarySection } from './tool-library.tsx'
 import { bindToolPolicy, formatGptImageBadge, resolveGptCapabilities, ToolPolicySection } from './tool-policy.tsx'
 import type { ToolPolicyBinding, ToolPolicyMode } from './tool-policy.tsx'
 
@@ -43,7 +46,7 @@ interface DesktopSettingsActions extends InputSettingsControlInjected {
 }
 
 type DesktopSettingsProps = InjectFace<DesktopSettingsActions> & PropsLocale<'codex'>
-type SettingsPage = 'tools' | 'runtime' | 'help'
+type SettingsPage = 'tools' | 'library' | 'runtime' | 'help'
 
 const DEFAULT_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
@@ -405,17 +408,29 @@ export function CodexSettingsTab(props: DesktopSettingsProps & { initialPage?: S
   const registrationKey = `${String(imageEnabled)}:${String(subagentEnabled)}`
   useEffect(() => {
     if (prevRegistration.current !== undefined && prevRegistration.current !== registrationKey) {
-      if (presetManager !== undefined) invalidatePresetTools(presetManager)
+      if (presetManager !== undefined) {
+        invalidatePresetTools(presetManager)
+        invalidateToolLibrary(presetManager)
+      }
       setToolsVersion(version => version + 1)
     }
     prevRegistration.current = registrationKey
   }, [registrationKey, presetManager])
   const gptCapabilities = resolveGptCapabilities(settingsSnapshot?.value, connectSnapshot)
   const mode: ToolPolicyMode = page === 'tools' ? 'tools' : 'inactive'
+  const invalidateToolsAndLibrary = () => {
+    if (presetManager !== undefined) {
+      invalidatePresetTools(presetManager)
+      invalidatePresetPrompts(presetManager)
+      invalidateToolLibrary(presetManager)
+    }
+    setToolsVersion(version => version + 1)
+  }
   return <section className="codex-harness-settings">
     <style>{desktopStyles}</style>
     <nav className="codex-harness-nav" aria-label={t('settingsTabLabel')}>
       <button type="button" aria-pressed={page === 'tools'} onClick={() => setPage('tools')}>{t('settingsToolsPage')}</button>
+      <button type="button" aria-pressed={page === 'library'} onClick={() => setPage('library')}>{t('settingsLibraryPage')}</button>
       <button type="button" aria-pressed={page === 'runtime'} onClick={() => setPage('runtime')}>{t('settingsRuntimePage')}</button>
       <button type="button" data-nav-align="end" aria-pressed={page === 'help'} onClick={() => setPage('help')}>
         {hasUpdate ? <>{t('settingsHelpPage')}<span className="codex-harness-badge" data-tone={updateSnapshot.dshCompatible === false && updateSnapshot.dshVersion !== undefined && updateSnapshot.requiredDsh !== undefined ? 'warn' : 'ok'} style={{ marginLeft: 6 }}>{t('updateBadge')}</span></> : t('settingsHelpPage')}
@@ -437,15 +452,13 @@ export function CodexSettingsTab(props: DesktopSettingsProps & { initialPage?: S
       </div>
     })()}
     {toolPolicy !== undefined && <ToolPolicySection binding={toolPolicy} presetManager={presetManager} mode={mode} gptCapabilities={gptCapabilities} toolsVersion={toolsVersion} t={t} />}
+    {toolPolicy !== undefined && <ToolLibrarySection binding={toolPolicy} presetManager={presetManager} active={page === 'library'} toolsVersion={toolsVersion} onSaved={invalidateToolsAndLibrary} t={t} />}
     <RuntimeSettingsEditor
       {...props}
       active={page === 'runtime'}
       connectScope={connectScope}
       connectSnapshot={connectSnapshot}
-      onImageRegistrationChanged={() => {
-        if (presetManager !== undefined) invalidatePresetTools(presetManager)
-        setToolsVersion(version => version + 1)
-      }}
+      onImageRegistrationChanged={invalidateToolsAndLibrary}
     />
     <HelpGuideSection active={page === 'help'} updateStore={updateStore} updateSnapshot={updateSnapshot} t={t} />
   </section>

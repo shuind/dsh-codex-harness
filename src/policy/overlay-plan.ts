@@ -12,12 +12,21 @@ import type { DeferredToolDescriptor } from './deferred-tools.ts'
 import type { ResolvedRule } from './rule-resolver.ts'
 import { codexToolMetadata } from './tool-capabilities.ts'
 
+export interface BorrowedToolEntry {
+  readonly name: string
+  readonly fromPreset: string
+  readonly definition: ToolDefinition
+  readonly codexBuiltin?: 'plan' | 'patch'
+}
+
 export interface ComputedOverlayToolPlan {
   readonly mask: { readonly allow?: string[]; readonly deny?: string[] }
   readonly plan: boolean
   readonly patches: readonly string[]
   readonly sources: readonly string[]
   readonly deferredDefinitions: readonly ToolDefinition[]
+  readonly borrowedKept: readonly BorrowedToolEntry[]
+  readonly borrowedDeferred: readonly BorrowedToolEntry[]
   readonly agentOwnHidden: readonly string[]
   readonly agentOwnDeferred: readonly DeferredToolDescriptor[]
   readonly agentOwnAllowedOnly?: ReadonlySet<string>
@@ -40,12 +49,16 @@ export function computeOverlayToolPlan(
     readonly allowed?: ReadonlySet<string>
     readonly agentOwnDynamicTools?: readonly DeferredToolDescriptor[]
     readonly ignoredDynamicTools?: ReadonlySet<string>
+    readonly borrowedTools?: readonly BorrowedToolEntry[]
   } = {},
 ): ComputedOverlayToolPlan {
   const dynamicAgentOwn = defaults.agentOwnDynamicTools ?? []
   const dynamicAgentOwnNames = new Set(dynamicAgentOwn.map(item => item.name))
+  const borrowedTools = defaults.borrowedTools ?? []
+  const borrowedNames = new Set(borrowedTools.map(item => item.name))
   const nonInheritedDynamic = new Set<string>([
     ...dynamicAgentOwnNames,
+    ...borrowedNames,
     ...(defaults.ignoredDynamicTools ?? []),
   ])
   // Explicit source choices override both legacy masks and category defaults.
@@ -160,22 +173,37 @@ export function computeOverlayToolPlan(
     }
   }
 
+  const borrowedKept: BorrowedToolEntry[] = []
+  const borrowedDeferred: BorrowedToolEntry[] = []
+  for (const entry of borrowedTools) {
+    // Borrowed tools default to 'keep' (user explicitly opted them into this preset via Tool Library);
+    // explicit per-preset rule.tools choices can still switch them to 'defer' or 'hide'.
+    const explicit = rule.tools?.find(choice => choice.name === entry.name)?.action
+    const action = explicit ?? 'keep'
+    if (action === 'hide') continue
+    if (action === 'defer') borrowedDeferred.push(entry)
+    else borrowedKept.push(entry)
+  }
+
   const agentOwnDeferredNames = new Set(agentOwnDeferred.map(item => item.name))
   const agentOwnHiddenNames = new Set(agentOwnHidden)
   const explicitlyAdmitted = new Set<string>()
   if (defaults.allowed !== undefined) {
     for (const name of agentOwnKept) explicitlyAdmitted.add(name)
+    for (const entry of borrowedKept) explicitlyAdmitted.add(entry.name)
     for (const name of rule.allow ?? []) {
       if (!agentOwnHiddenNames.has(name) && !agentOwnDeferredNames.has(name)) explicitlyAdmitted.add(name)
     }
     for (const choice of rule.tools ?? []) {
-      if (choice.action !== 'hide' && !agentOwnDeferredNames.has(choice.name)) {
+      if (choice.action !== 'hide' && !agentOwnDeferredNames.has(choice.name) && !borrowedNames.has(choice.name)) {
         explicitlyAdmitted.add(choice.name)
       }
     }
     if (plan) explicitlyAdmitted.add('update_plan')
     if (patches.length > 0) explicitlyAdmitted.add('apply_patch')
-    if (deferredDefinitions.length > 0 || agentOwnDeferred.length > 0) explicitlyAdmitted.add(ACTIVATE_TOOLS_NAME)
+    if (deferredDefinitions.length > 0 || agentOwnDeferred.length > 0 || borrowedDeferred.length > 0) {
+      explicitlyAdmitted.add(ACTIVATE_TOOLS_NAME)
+    }
   }
 
   const anyCuaActiveOrDeferred = [...CUA_TOOL_NAMES].some(name =>
@@ -200,6 +228,8 @@ export function computeOverlayToolPlan(
     patches,
     sources,
     deferredDefinitions,
+    borrowedKept,
+    borrowedDeferred,
     agentOwnHidden,
     agentOwnDeferred,
     ...(defaults.allowed === undefined ? {} : { agentOwnAllowedOnly: defaults.allowed }),

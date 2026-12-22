@@ -3,12 +3,15 @@
 import z from '@deepseek-ai/schemastery'
 import { PRESET_PROMPT_NAMES } from '../contracts/ui-contracts.ts'
 import type { PresetPromptOverride } from '../contracts/ui-contracts.ts'
-import type { ToolActionRule, ToolPolicyRule } from '../contracts/tool-policy-contract.ts'
+import type { ToolActionRule, ToolAdditionRule, ToolPolicyRule } from '../contracts/tool-policy-contract.ts'
+import { NON_BORROWABLE_TOOLS } from '../contracts/tool-policy-contract.ts'
 import { ACTIVATE_TOOLS_NAME } from './deferred-tools.ts'
 
 export interface Config {
   /** Empty by default: no preset or existing Agent is changed implicitly. */
   rules?: readonly ToolPolicyRule[]
+  /** Cross-preset tool library additions: each tool lists target presets that also receive it. */
+  additions?: readonly ToolAdditionRule[]
 }
 
 // Root volatility keeps saving future-Agent rules from unloading live overlays.
@@ -31,6 +34,11 @@ export const Config: z<Config, Config, 'volatile'> = z.object({
     }))]).description('Exact current-preset prompt replacements. Order, interpolation and complete semantics remain Host-owned.'),
     disabledPromptSections: z.union([z.array(z.string())]).description('Prompt section names muted during system-prompt assembly for future Agents of this preset.'),
   })).default([]),
+  additions: z.union([z.array(z.object({
+    name: z.string().required().description('Exact source tool name to borrow from another preset.'),
+    fromPreset: z.string().required().description('Source preset id that provides this tool.'),
+    presets: z.array(z.string()).default([]).description('Target preset ids that also receive this tool.'),
+  }))]).description('Cross-preset tool library additions: each tool lists extra presets that should receive it.'),
 }).volatile() as unknown as z<Config, Config, 'volatile'>
 
 /** Loader activations receive a volatile reference; direct callers may pass plain rules. */
@@ -139,4 +147,69 @@ export function resolveRules(config: Config): ReadonlyMap<string, ResolvedRule> 
     })
   }
   return rules
+}
+
+/** Validate and detach cross-preset tool library additions. */
+export function resolveAdditions(config: Config): readonly ToolAdditionRule[] {
+  const input = config.additions ?? []
+  if (!Array.isArray(input)) throw new TypeError('codex-tool-policy: additions must be an array')
+  const seenKeys = new Set<string>()
+  const claimedTarget = new Map<string, string>()
+  const resolved: ToolAdditionRule[] = []
+  for (const entry of input) {
+    if (entry === null || typeof entry !== 'object') {
+      throw new TypeError('codex-tool-policy: every addition must be an object')
+    }
+    const name = typeof entry.name === 'string' ? entry.name.trim() : ''
+    const fromPreset = typeof entry.fromPreset === 'string' ? entry.fromPreset.trim() : ''
+    if (!name) throw new TypeError('codex-tool-policy: every addition requires a non-empty tool name')
+    if (NON_BORROWABLE_TOOLS.has(name)) {
+      throw new Error(`codex-tool-policy: tool ${JSON.stringify(name)} cannot be borrowed across presets`)
+    }
+    if (!fromPreset) throw new TypeError(`codex-tool-policy: addition ${JSON.stringify(name)} requires a non-empty fromPreset`)
+    const key = `${name}\0${fromPreset}`
+    if (seenKeys.has(key)) {
+      throw new Error(`codex-tool-policy: duplicate addition ${JSON.stringify(name)} from ${JSON.stringify(fromPreset)}`)
+    }
+    seenKeys.add(key)
+    if (!Array.isArray(entry.presets)) {
+      throw new TypeError(`codex-tool-policy: addition ${JSON.stringify(name)} presets must be an array`)
+    }
+    const presets: string[] = []
+    const seenTargets = new Set<string>()
+    for (const rawTarget of entry.presets) {
+      if (typeof rawTarget !== 'string' || rawTarget.trim().length === 0) {
+        throw new TypeError(`codex-tool-policy: addition ${JSON.stringify(name)} contains an empty target preset id`)
+      }
+      const target = rawTarget.trim()
+      if (target === fromPreset) {
+        throw new Error(`codex-tool-policy: addition ${JSON.stringify(name)} cannot target its own source preset ${JSON.stringify(fromPreset)}`)
+      }
+      if (seenTargets.has(target)) continue
+      seenTargets.add(target)
+      const targetKey = `${target}\0${name}`
+      const priorSource = claimedTarget.get(targetKey)
+      if (priorSource !== undefined) {
+        throw new Error(`codex-tool-policy: preset ${JSON.stringify(target)} cannot borrow ${JSON.stringify(name)} from both ${JSON.stringify(priorSource)} and ${JSON.stringify(fromPreset)}`)
+      }
+      claimedTarget.set(targetKey, fromPreset)
+      presets.push(target)
+    }
+    if (presets.length > 0) {
+      resolved.push({ name, fromPreset, presets })
+    }
+  }
+  return resolved
+}
+
+/** Return the ordered cross-preset additions targeting one preset. */
+export function additionsForPreset(
+  additions: readonly ToolAdditionRule[],
+  preset: string,
+): readonly { readonly name: string; readonly fromPreset: string }[] {
+  const out: Array<{ readonly name: string; readonly fromPreset: string }> = []
+  for (const entry of additions) {
+    if (entry.presets.includes(preset)) out.push({ name: entry.name, fromPreset: entry.fromPreset })
+  }
+  return out
 }

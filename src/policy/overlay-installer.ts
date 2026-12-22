@@ -3,10 +3,14 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
 import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { CODEX_SETTINGS_ENTRY, CODEX_SETTINGS_NAMESPACE, readHostSettings } from '../contracts/settings.ts'
+import type { CodexSettings } from '../contracts/settings.ts'
 import type { LegacyCapabilities } from '../contracts/tool-policy-contract.ts'
 import { matchesPromptRevision } from '../presets/preset-prompt-catalog.ts'
 import type { PreparedPromptOverride } from '../presets/preset-prompt-catalog.ts'
-import { registerCodexPlanAndPatch } from '../tools/exec-plan-tools.ts'
+import { buildPlanToolDefinition, registerCodexPlanAndPatch } from '../tools/exec-plan-tools.ts'
+import { buildPatchToolDefinition } from '../tools/patch-tool.ts'
 import {
   CUA_TOOL_NAMES,
   ensureNativeAgentFilterRoot,
@@ -26,6 +30,7 @@ import {
 } from './deferred-tools.ts'
 import type { DeferredToolDescriptor } from './deferred-tools.ts'
 import { computeOverlayToolPlan } from './overlay-plan.ts'
+import type { BorrowedToolEntry } from './overlay-plan.ts'
 import type { ResolvedRule } from './rule-resolver.ts'
 
 /**
@@ -33,12 +38,31 @@ import type { ResolvedRule } from './rule-resolver.ts'
  * to builtin source names: arbitrary tools, argument adapters, and third-party
  * name-specific tools/pre-execute policy are not made equivalent by this overlay.
  */
+function materializeBorrowedTool(agent: Agent, entry: BorrowedToolEntry): ToolDefinition {
+  if (entry.codexBuiltin === undefined) return entry.definition
+  const currentSettings = (): CodexSettings => ({
+    ...CODEX_SETTINGS_ENTRY,
+    ...readHostSettings<CodexSettings>(agent.ctx, CODEX_SETTINGS_NAMESPACE),
+  })
+  if (entry.codexBuiltin === 'patch') {
+    return buildPatchToolDefinition(agent.ctx, currentSettings, {
+      capability: 'patchToolEnabled',
+      presetEnabled: true,
+    }, true)
+  }
+  return buildPlanToolDefinition(agent.ctx, currentSettings, {
+    capability: 'planToolEnabled',
+    presetEnabled: true,
+  }, true)
+}
+
 export function installOverlay(
   agent: Agent,
   rule: ResolvedRule,
   legacyCapabilities: Readonly<LegacyCapabilities>,
   preparedPrompts: PreparedPromptOverride | undefined,
   onDispose: () => void,
+  borrowedTools: readonly BorrowedToolEntry[] = [],
 ): () => void {
   if (scopeOf(agent.ctx) !== agent) {
     throw new Error('codex-tool-policy: an exact Agent scope is required')
@@ -79,8 +103,19 @@ export function installOverlay(
       ignoredDynamicTools.add(choice.name)
     }
   }
+  const activeBorrowed: BorrowedToolEntry[] = []
+  const borrowedNames = new Set<string>()
+  for (const entry of borrowedTools) {
+    if (borrowedNames.has(entry.name)) continue
+    // Never shadow a tool already registered natively on this preset or Agent.
+    if (readScopeRegisteredTool(tools, entry.name, upstream) !== undefined
+      || readScopeRegisteredTool(tools, entry.name, agent) !== undefined) continue
+    borrowedNames.add(entry.name)
+    activeBorrowed.push(entry)
+  }
+
   for (const tool of [...rule.allow ?? [], ...rule.deny ?? [], ...rule.tools?.map(choice => choice.name) ?? []]) {
-    if (dynamicAgentOwnMap.has(tool) || ignoredDynamicTools.has(tool)) continue
+    if (dynamicAgentOwnMap.has(tool) || ignoredDynamicTools.has(tool) || borrowedNames.has(tool)) continue
     const visible = readScopeRegisteredTool(tools, tool, agent)
     const inherited = readScopeRegisteredTool(tools, tool, upstream)
     if (visible !== undefined && inherited !== visible) {
@@ -88,13 +123,19 @@ export function installOverlay(
     }
   }
   for (const tool of [...rule.allow ?? [], ...rule.deny ?? []]) {
-    if (dynamicAgentOwnMap.has(tool)) continue
+    if (dynamicAgentOwnMap.has(tool) || borrowedNames.has(tool)) continue
     if (readScopeRegisteredTool(tools, tool, upstream) === undefined) {
       throw new Error(`codex-tool-policy: unknown inherited tool ${JSON.stringify(tool)}`)
     }
   }
   for (const choice of rule.tools ?? []) {
     if (dynamicAgentOwnMap.has(choice.name) || ignoredDynamicTools.has(choice.name)) continue
+    if (borrowedNames.has(choice.name)) {
+      if (choice.action === 'codex-plan' || choice.action === 'codex-patch') {
+        throw new Error(`codex-tool-policy: cannot apply replacement ${JSON.stringify(choice.action)} to borrowed tool ${JSON.stringify(choice.name)}`)
+      }
+      continue
+    }
     const inherited = readScopeRegisteredTool(tools, choice.name, upstream)
     const visible = readScopeRegisteredTool(tools, choice.name, agent)
     if (inherited === undefined && visible === undefined) {
@@ -116,6 +157,7 @@ export function installOverlay(
     ...(defaultAllowed === undefined ? {} : { allowed: defaultAllowed }),
     ...(agentOwnDynamicTools.length === 0 ? {} : { agentOwnDynamicTools }),
     ...(ignoredDynamicTools.size === 0 ? {} : { ignoredDynamicTools }),
+    ...(activeBorrowed.length === 0 ? {} : { borrowedTools: activeBorrowed }),
   })
   const {
     mask,
@@ -123,6 +165,8 @@ export function installOverlay(
     patches,
     sources,
     deferredDefinitions,
+    borrowedKept,
+    borrowedDeferred,
     agentOwnHidden,
     agentOwnDeferred,
     agentOwnAllowedOnly,
@@ -147,22 +191,27 @@ export function installOverlay(
       throw new Error(`codex-tool-policy: cannot defer Agent-local source tool ${JSON.stringify(definition.name)}`)
     }
   }
-  const hasDeferred = deferredDefinitions.length > 0 || agentOwnDeferred.length > 0
+  const hasDeferred = deferredDefinitions.length > 0 || agentOwnDeferred.length > 0 || borrowedDeferred.length > 0
   const needsAgentOwnFilter = agentOwnHidden.length > 0 || agentOwnDeferred.length > 0 || agentOwnAllowedOnly !== undefined
-  const additions = [
+  const replacementAdditions = new Set<string>([
     ...(plan ? ['update_plan'] : []),
     ...(patches.length > 0 ? ['apply_patch'] : []),
     ...(hasDeferred ? [ACTIVATE_TOOLS_NAME] : []),
-  ]
-  for (const tool of additions) {
+  ])
+  for (const tool of replacementAdditions) {
     if (readScopeRegisteredTool(tools, tool, agent) !== undefined) {
       throw new Error(`codex-tool-policy: replacement tool ${JSON.stringify(tool)} already exists; refusing to shadow another implementation`)
     }
   }
+  const effectiveBorrowedKept = borrowedKept.filter(entry => !replacementAdditions.has(entry.name))
+  const effectiveBorrowedDeferred = borrowedDeferred.filter(entry => !replacementAdditions.has(entry.name))
+  const borrowedKeptDefs = effectiveBorrowedKept.map(entry => materializeBorrowedTool(agent, entry))
+  const borrowedDeferredDefs = effectiveBorrowedDeferred.map(entry => materializeBorrowedTool(agent, entry))
+  const finalHasDeferred = deferredDefinitions.length > 0 || agentOwnDeferred.length > 0 || borrowedDeferredDefs.length > 0
   if (patches.length > 0 && agent.ctx.get('fs') === undefined) {
     throw new Error('codex-tool-policy: builtin file-edit replacement requires the mounted fs capability')
   }
-  const needsPrompt = sources.length > 0 || hasDeferred
+  const needsPrompt = sources.length > 0 || finalHasDeferred
     || (preparedPrompts?.sections.length ?? 0) > 0 || disabledSections.size > 0
   const systemPrompt = needsPrompt ? agent.ctx.get('systemPrompt') : undefined
   if (needsPrompt && systemPrompt === undefined) {
@@ -193,6 +242,9 @@ export function installOverlay(
         capabilityAuthority: { planToolEnabled: plan, patchToolEnabled: patches.length > 0 } })
       yield systemPrompt!.section({ name: 'codex:tool-policy', order: 1015, text: guidance })
     }
+    for (const def of borrowedKeptDefs) {
+      yield tools.register(def)
+    }
     if (needsAgentOwnFilter && !hasFilterAwareRoot(agent)) {
       const agentPresets = agent.ctx.get('agentPresets')
       const agents = agent.ctx.get('agents')
@@ -207,9 +259,10 @@ export function installOverlay(
         }, { global: true })
       }
     }
-    if (hasDeferred) {
+    if (finalHasDeferred) {
       yield* yieldDeferredToolsOverlay(tools, systemPrompt!, deferredDefinitions, agent, {
         ...(agentOwnDeferred.length === 0 ? {} : { agentOwnDeferred }),
+        ...(borrowedDeferredDefs.length === 0 ? {} : { borrowedDeferred: borrowedDeferredDefs }),
         ...(agentOwnHidden.length === 0 ? {} : { agentOwnHidden: new Set(agentOwnHidden) }),
         ...(agentOwnAllowedOnly === undefined ? {} : { agentOwnAllowedOnly }),
         ...(agentOwnExplicitlyAdmitted.length === 0 ? {} : { agentOwnExplicitlyAdmitted: new Set(agentOwnExplicitlyAdmitted) }),

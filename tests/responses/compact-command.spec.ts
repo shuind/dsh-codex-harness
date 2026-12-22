@@ -76,6 +76,74 @@ describe('Codex compact command', () => {
     expect(command.getMode()).toBeUndefined()
   })
 
+  it('rejects /compact remote on non-GPT models and hides [remote|local] hint until switched to GPT', async () => {
+    const ctx = new Context()
+    await ctx.plugin(CommandRuntime)
+    const presetKey = {}
+    const presetScope = createScope(ctx, presetKey)
+    presetScope.ctx.get('commands')!.register({
+      name: 'compact',
+      description: 'Core /compact',
+      handler: () => ({ kind: 'success', text: 'core' }),
+    })
+
+    const compactNow = vi.fn(async () => ({ shadowedSeqs: [1], shadowedTokenCount: 30, summarySeq: 2 }))
+    let currentModel = { provider: 'deepseek', model: 'deepseek-chat' }
+    const session = await createDetachedSession(SessionId('compact-non-gpt'))
+    const agent = {
+      session,
+      ctx: undefined as unknown as Context,
+      model: { current: () => currentModel },
+    }
+    const agentScope = createScope(ctx, agent, { parent: presetKey })
+    agent.ctx = agentScope.ctx
+    const liveAgents = [agent]
+    ctx.provide('agents' as never, {
+      list: () => liveAgents,
+      get: (id: unknown) => id === session.id ? agent : undefined,
+    } as never)
+    ctx.provide('agentPresets' as never, {
+      serviceFor: (_a: unknown, name: string) => name === 'compaction' ? { compactNow } : undefined,
+    } as never)
+
+    const fiber = await ctx.plugin(hostCtx => { installGlobalCompactCommand(hostCtx) })
+    const signal = new AbortController().signal
+    try {
+      // Non-GPT starts with bare /compact (no [remote|local] input hint) and rejects `/compact remote`.
+      const nonGptDesc = agent.ctx.get('commands')!.list(agent as never).find(c => c.name === 'compact')
+      expect(nonGptDesc).toBeDefined()
+      expect(nonGptDesc?.input).toBeUndefined()
+      await expect(ctx.commands.execute(agent as never, '/compact remote', [], signal)).resolves.toMatchObject({
+        result: { kind: 'error', text: expect.stringContaining('only available for GPT') },
+      })
+      await expect(ctx.commands.execute(agent as never, '/compact', [], signal)).resolves.toMatchObject({
+        result: { kind: 'success', text: 'Compacted 1 history items (~30 tokens).' },
+      })
+
+      // Switching model to GPT updates the per-agent /compact descriptor to expose [remote|local].
+      currentModel = { provider: 'openai', model: 'gpt-5.4' }
+      ctx.emit('session/event' as never, session as never, { type: 'model/selection', data: currentModel } as never)
+      const gptDesc = agent.ctx.get('commands')!.list(agent as never).find(c => c.name === 'compact')
+      expect(gptDesc?.input).toEqual({ hint: '[remote|local]' })
+      await expect(ctx.commands.execute(agent as never, '/compact remote', [], signal)).resolves.toMatchObject({
+        result: { kind: 'success', text: 'Compacted 1 history items (~30 tokens).' },
+      })
+
+      // Switching back to a non-GPT model hides [remote|local] and blocks `/compact remote` again.
+      currentModel = { provider: 'anthropic', model: 'claude-sonnet-4-5' }
+      ctx.emit('session/event' as never, session as never, { type: 'model/selection', data: currentModel } as never)
+      const revertedDesc = agent.ctx.get('commands')!.list(agent as never).find(c => c.name === 'compact')
+      expect(revertedDesc).toBeDefined()
+      expect(revertedDesc?.input).toBeUndefined()
+      await expect(ctx.commands.execute(agent as never, '/compact remote', [], signal)).resolves.toMatchObject({
+        result: { kind: 'error', text: expect.stringContaining('only available for GPT') },
+      })
+    } finally {
+      await fiber.dispose()
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('rejects unsupported mode arguments without starting compaction', async () => {
     const command = mount()
     await expect(command.handler(invocation('automatic'))).resolves.toEqual({

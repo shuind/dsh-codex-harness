@@ -25,6 +25,7 @@ import {
   CODEX_CONTEXT_MAX,
   isOfficialOpenAiApiRoute,
   OPENAI_CODEX_MODEL_LIMITS,
+  resolveConfiguredContextWindow,
 } from '../contracts/ui-contracts.ts'
 import type { LlmProvidersMap } from '../contracts/ui-contracts.ts'
 import {
@@ -224,7 +225,8 @@ export function apply(ctx: Context, config: Config = {}): void {
         && proModeStore.get(sessionId)
         && isOfficialOpenAiApiRoute(options.provider, options.model,
           readHostSettings<{ providers?: LlmProvidersMap }>(ctx, 'llm-pi-ai')?.providers)
-      const contextWindow = options.contextWindow ?? (isCodexConnect ? undefined : settings.contextWindow)
+      const contextWindow = options.contextWindow
+        ?? (isCodexConnect ? undefined : resolveConfiguredContextWindow(settings, options.provider, options.model))
       const modelMax = typeof options.model === 'string'
         ? OPENAI_CODEX_MODEL_LIMITS[options.model]?.maxTokens
         : undefined

@@ -12,7 +12,7 @@ import type {
 } from '../contracts/ui-contracts.ts'
 import type { CodexScope, CodexSettingsSnapshot } from './index.tsx'
 import type { PresetManagerActions } from './preset-manager.tsx'
-import type { PresetPromptCatalog, PresetToolCatalog } from '../contracts/tool-policy-contract.ts'
+import type { PresetPromptCatalog, PresetToolCatalog, ToolLibraryCatalog } from '../contracts/tool-policy-contract.ts'
 
 const catalogs = new WeakMap<PresetManagerActions, PresetCatalog>()
 const catalogRequests = new WeakMap<PresetManagerActions, Promise<PresetCatalog>>()
@@ -79,6 +79,41 @@ export function requestPresetTools(manager: PresetManagerActions, id: string, re
   })()
   requests.set(id, request)
   void request.finally(() => { if (requests.get(id) === request) requests.delete(id) }).catch(() => {})
+  return request
+}
+
+const toolLibraryCatalogs = new WeakMap<PresetManagerActions, ToolLibraryCatalog>()
+const toolLibraryRequests = new WeakMap<PresetManagerActions, Promise<ToolLibraryCatalog>>()
+
+export function cachedToolLibrary(manager: PresetManagerActions): ToolLibraryCatalog | undefined {
+  return toolLibraryCatalogs.get(manager)
+}
+
+export function invalidateToolLibrary(manager: PresetManagerActions): void {
+  toolLibraryCatalogs.delete(manager)
+}
+
+export function requestToolLibrary(manager: PresetManagerActions, refresh = false): Promise<ToolLibraryCatalog> {
+  const pending = toolLibraryRequests.get(manager)
+  if (pending !== undefined) return pending
+  const cached = toolLibraryCatalogs.get(manager)
+  if (!refresh && cached !== undefined) return Promise.resolve(cached)
+  const request = (async () => {
+    await manager.ready
+    const remote = manager.remote.codexPresetEditor
+    if (typeof remote.toolLibrary !== 'function') throw new Error('tool-library-unavailable')
+    const result = await remote.toolLibrary()
+    if (!result.ok) throw new Error(result.error.message ?? 'tool-library-unavailable')
+    if (!Array.isArray(result.value.presets) || !Array.isArray(result.value.tools)) {
+      throw new Error('tool-library-invalid-snapshot')
+    }
+    toolLibraryCatalogs.set(manager, result.value)
+    return result.value
+  })()
+  toolLibraryRequests.set(manager, request)
+  void request.finally(() => {
+    if (toolLibraryRequests.get(manager) === request) toolLibraryRequests.delete(manager)
+  }).catch(() => {})
   return request
 }
 

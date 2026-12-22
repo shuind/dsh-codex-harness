@@ -52,21 +52,13 @@ export function composeToolDisposers(disposers: Array<() => void>): () => void {
   }
 }
 
-export function registerPlanTool(
+export function buildPlanToolDefinition(
   ctx: Context,
   currentSettings: () => CodexSettings,
-  presetEnabled = true,
+  metadata: { readonly capability: 'planToolEnabled'; readonly presetEnabled: boolean; readonly presetOverridesLegacy?: boolean },
   authority?: boolean,
-  presetOverridesLegacy = false,
-): () => void {
-  const tools = ctx.get('tools')
-  if (tools === undefined) throw new Error('Codex plan tools require ctx.tools')
-  const metadata = {
-    capability: 'planToolEnabled' as const,
-    presetEnabled,
-    ...(presetOverridesLegacy ? { presetOverridesLegacy: true } : {}),
-  }
-  const definition = defineTool({
+) {
+  return defineTool({
     name: 'update_plan',
     description: UPDATE_PLAN_DESCRIPTION,
     parameters: {
@@ -104,6 +96,23 @@ export function registerPlanTool(
       return Promise.resolve({})
     },
   })
+}
+
+export function registerPlanTool(
+  ctx: Context,
+  currentSettings: () => CodexSettings,
+  presetEnabled = true,
+  authority?: boolean,
+  presetOverridesLegacy = false,
+): () => void {
+  const tools = ctx.get('tools')
+  if (tools === undefined) throw new Error('Codex plan tools require ctx.tools')
+  const metadata = {
+    capability: 'planToolEnabled' as const,
+    presetEnabled,
+    ...(presetOverridesLegacy ? { presetOverridesLegacy: true } : {}),
+  }
+  const definition = buildPlanToolDefinition(ctx, currentSettings, metadata, authority)
   return registerConditionalCodexTool(ctx, definition, metadata, currentSettings, authority)
 }
 

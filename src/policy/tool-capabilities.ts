@@ -17,6 +17,8 @@ export interface CodexToolPolicyResolver {
   /** Undefined means an older, unsnapshotted Agent retains the compatibility path. */
   enabled(agent: Agent, name: string, metadata: CodexToolMetadata): boolean | undefined
   hasPromptOverride?(scope: ScopeKey, name: string): boolean
+  /** Return live cross-preset tool additions targeting `preset`. */
+  additionsFor?(preset: string): readonly { readonly name: string; readonly fromPreset: string }[]
 }
 
 declare module '@deepseek-ai/dsh-system-prompt' {

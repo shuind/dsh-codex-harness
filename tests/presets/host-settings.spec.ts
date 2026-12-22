@@ -15,6 +15,9 @@ describe('desktop host preferences', () => {
     await fiber.dispose()
     expect(ctx.get('codexPreferences')).toBeUndefined()
     expect(() => Config({ contextWindow: -1 })).toThrow()
+    expect(Config({ contextWindowOverrides: { 'deepseek/deepseek-chat': 64_000, 'relay/gpt-5.4': null } }).get())
+      .toMatchObject({ contextWindowOverrides: { 'deepseek/deepseek-chat': 64_000, 'relay/gpt-5.4': null } })
+    expect(() => Config({ contextWindowOverrides: { 'deepseek/deepseek-chat': -1 } })).toThrow()
   })
 
   it('prefers codexPreferences and reads settings.describe entries for other namespaces', () => {

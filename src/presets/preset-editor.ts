@@ -3,9 +3,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { CodexSubagentModelCatalog, PresetCatalog, PresetDefinitionDocument, PresetPromptCatalog } from '../contracts/ui-contracts.ts'
 import { PRESET_EDITOR_SERVICE } from '../contracts/preset-editor-schema.ts'
-import type { PresetToolCatalog } from '../contracts/tool-policy-contract.ts'
+import type { PresetToolCatalog, ToolLibraryCatalog } from '../contracts/tool-policy-contract.ts'
 import { readPresetPromptCatalog } from './preset-prompt-catalog.ts'
-import { readPresetToolCatalog } from './preset-tool-catalog.ts'
+import { readPresetToolCatalog, readToolLibraryCatalog } from './preset-tool-catalog.ts'
 import { proModeStoreFor } from './pro-mode-store.ts'
 import { readCodexSubagentModels } from '../tools/codex-subagent.ts'
 import { checkForHarnessUpdate } from '../update/checker.ts'
@@ -64,6 +64,10 @@ export class CodexPresetEditor extends TypertRemoteService {
     return readPresetToolCatalog(this.toolContext, id)
   }
 
+  async toolLibrary(): Promise<ToolLibraryCatalog> {
+    return readToolLibraryCatalog(this.toolContext)
+  }
+
   async prompts(id: string): Promise<PresetPromptCatalog> {
     return readPresetPromptCatalog(this.toolContext, id)
   }
@@ -107,7 +111,7 @@ export class CodexPresetEditor extends TypertRemoteService {
 }
 
 // Same decorator registration as the host, consumable by the Vitest transform.
-function markRemoteMethod(methodName: 'catalog' | 'tools' | 'prompts' | 'read' | 'proModeGet' | 'proModeSet' | 'updateCheck' | 'codexSubagentModels'): void {
+function markRemoteMethod(methodName: 'catalog' | 'tools' | 'toolLibrary' | 'prompts' | 'read' | 'proModeGet' | 'proModeSet' | 'updateCheck' | 'codexSubagentModels'): void {
   const descriptor = Object.getOwnPropertyDescriptor(CodexPresetEditor.prototype, methodName)!
   const initializers: Array<(this: object) => void> = []
   const decorator = Remote(methodName) as unknown as (method: unknown, context: {
@@ -124,6 +128,6 @@ function markRemoteMethod(methodName: 'catalog' | 'tools' | 'prompts' | 'read' |
   for (const initializer of initializers) initializer.call(receiver)
 }
 
-for (const method of ['catalog', 'tools', 'prompts', 'read', 'proModeGet', 'proModeSet', 'updateCheck', 'codexSubagentModels'] as const) markRemoteMethod(method)
+for (const method of ['catalog', 'tools', 'toolLibrary', 'prompts', 'read', 'proModeGet', 'proModeSet', 'updateCheck', 'codexSubagentModels'] as const) markRemoteMethod(method)
 
 export default CodexPresetEditor

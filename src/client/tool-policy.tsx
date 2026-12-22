@@ -13,7 +13,7 @@ import {
 import { effectiveToolAction, legacyToolAction } from '../contracts/tool-policy-contract.ts'
 import type {
   PresetPromptCatalog, PresetPromptEntry, PresetPromptName, PresetToolCatalog,
-  PresetToolEntry, ToolAction, ToolActionContext, ToolPolicyRule,
+  PresetToolEntry, ToolAction, ToolActionContext, ToolAdditionRule, ToolPolicyRule,
 } from '../contracts/tool-policy-contract.ts'
 import { PRESET_PROMPT_NAMES } from '../contracts/ui-contracts.ts'
 import { acceptPresetSave, editPresetDraft, formatGptImageBadge, preparePresetSave, presetRules, resolveGptCapabilities, sameRules } from './policy-drafts.ts'
@@ -25,7 +25,10 @@ export type { GptCapabilitiesState }
 export { formatGptImageBadge, resolveGptCapabilities, toolPolicyEn, toolPolicyZh }
 
 export const TOOL_POLICY_NAMESPACE = 'codex-tool-policy'
-export interface ToolPolicySettings { readonly rules: readonly ToolPolicyRule[] }
+export interface ToolPolicySettings {
+  readonly rules: readonly ToolPolicyRule[]
+  readonly additions?: readonly ToolAdditionRule[]
+}
 export type ObservableConfigForm<T> = Pick<ConfigForm<T>, 'getSnapshot' | 'subscribe' | 'mutate'>
 export type ToolPolicyForm = ObservableConfigForm<ToolPolicySettings>
 export type ToolPolicyBinding = HostObservable<ToolPolicyForm | undefined>
@@ -373,6 +376,7 @@ export function ToolPolicySettingsCard({ form, presetManager, mode = 'tools', gp
           <code className="codex-tool-policy-identifier">{tool.name}</code>
           <span className="codex-tool-policy-description" title={tool.description}>{human(tool)}</span>
           {gptBadge && <span className="codex-badge" data-tone="gpt" title={gptBadge.title}>{gptBadge.label}</span>}
+          {tool.addedFromPreset && <span className="codex-badge" data-tone="blue">{t('toolPolicyAddedFrom')} {catalog?.presets.find(entry => entry.id === tool.addedFromPreset)?.name ?? tool.addedFromPreset}</span>}
           {tool.defaultDeferred && !custom && <span className="codex-badge" data-tone="blue">{t('toolPolicyDefaultDeferred')}</span>}
           {tool.defaultHidden && !custom && <span className="codex-badge">{t('toolPolicyDefaultHidden')}</span>}
           {custom && <span className="codex-badge" data-tone="blue">{t('toolPolicyModified')}</span>}

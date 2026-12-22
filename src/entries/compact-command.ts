@@ -3,7 +3,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { ManualCompactionError } from '@deepseek-ai/dsh-compaction'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { readHostSettings } from '../contracts/settings.ts'
+import { isGptModel, readHostSettings } from '../contracts/settings.ts'
 import { OPENAI_CODEX_PROVIDER, OPENAI_CODEX_SETTINGS_NAMESPACE } from '../contracts/ui-contracts.ts'
 import { runCodexCompactionMode, type CodexCompactionMode } from './compaction.ts'
 
@@ -28,7 +28,7 @@ type CommandResult = {
 interface CommandDefinition {
   name: string
   description: string
-  input: { hint: string }
+  input?: { hint: string }
   handler: (invocation: CommandInvocation) => CommandResult | Promise<CommandResult>
 }
 
@@ -131,9 +131,30 @@ async function ensureCodexConnectRemoteCompaction(
   }
 }
 
+function currentAgentModel(agent: Agent, fallbackModel?: string): string | undefined {
+  const agentRef = agent as unknown as {
+    model?: { current?: () => { model?: unknown } | undefined }
+    session?: { requestHeader?: () => { config?: { model?: unknown } } | undefined }
+    options?: { model?: unknown }
+  }
+  const model = agentRef.model?.current?.()?.model
+    ?? agentRef.session?.requestHeader?.()?.config?.model
+    ?? agentRef.options?.model
+    ?? fallbackModel
+  return typeof model === 'string' && model.length > 0 ? model : undefined
+}
+
+function isNonGptAgent(agent: Agent, fallbackModel?: string): boolean {
+  const model = currentAgentModel(agent, fallbackModel)
+  return model !== undefined && !isGptModel(model)
+}
+
 async function executeCompact(hostCtx: Context, invocation: CommandInvocation): Promise<CommandResult> {
   const mode = modeOf(invocation.rawInput)
   if (mode === 'invalid') return { kind: 'error', text: USAGE }
+  if (mode === 'remote' && isNonGptAgent(invocation.agent)) {
+    return { kind: 'error', text: 'Remote compaction is only available for GPT models; use /compact or /compact local.' }
+  }
   const compaction = resolveCompactionService(hostCtx, invocation.agent)
   if (compaction === undefined) {
     return { kind: 'error', text: 'Compaction is unavailable because no compaction service is configured for this session.' }
@@ -162,13 +183,24 @@ async function executeCompact(hostCtx: Context, invocation: CommandInvocation): 
   }
 }
 
-function createCompactDefinition(hostCtx: Context, active: Set<Promise<CommandResult>>): CommandDefinition {
+function createCompactDefinition(
+  hostCtx: Context,
+  active: Set<Promise<CommandResult>>,
+  supportsRemote: boolean,
+): CommandDefinition {
   const handler = (invocation: CommandInvocation): Promise<CommandResult> => {
     const operation = executeCompact(hostCtx, invocation)
     active.add(operation)
     const retire = (): void => { active.delete(operation) }
     operation.then(retire, retire)
     return operation
+  }
+  if (!supportsRemote) {
+    return {
+      name: 'compact',
+      description: 'Compact older conversation history',
+      handler,
+    }
   }
   return {
     name: 'compact',
@@ -180,39 +212,82 @@ function createCompactDefinition(hostCtx: Context, active: Set<Promise<CommandRe
 
 function mountPerAgentCommands(commandsCtx: Context): () => Promise<void> {
   const active = new Set<Promise<CommandResult>>()
-  const disposers = new Map<object, () => void>()
-  const definition = createCompactDefinition(commandsCtx, active)
-  const attach = (agent: Agent | undefined): void => {
-    if (agent === undefined || typeof agent !== 'object' || disposers.has(agent)) return
+  const registrations = new Map<object, { supportsRemote: boolean; dispose: () => void }>()
+  const gptDefinition = createCompactDefinition(commandsCtx, active, true)
+  const localDefinition = createCompactDefinition(commandsCtx, active, false)
+  const syncAgent = (agent: Agent | undefined, fallbackModel?: string): void => {
+    if (agent === undefined || typeof agent !== 'object') return
     const agentCommands = (agent as unknown as {
       ctx?: { get?: (name: string) => CommandsRuntime | undefined }
     }).ctx?.get?.('commands')
     if (agentCommands?.register === undefined) return
-    disposers.set(agent, agentCommands.register(definition))
+    const supportsRemote = !isNonGptAgent(agent, fallbackModel)
+    const existing = registrations.get(agent)
+    if (existing !== undefined) {
+      if (existing.supportsRemote === supportsRemote) return
+      existing.dispose()
+      registrations.delete(agent)
+    }
+    registrations.set(agent, {
+      supportsRemote,
+      dispose: agentCommands.register(supportsRemote ? gptDefinition : localDefinition),
+    })
   }
-  const existing = (commandsCtx as unknown as {
-    get?: (name: string) => { list?: () => readonly Agent[] } | undefined
-  }).get?.('agents')?.list?.() ?? []
-  for (const agent of existing) attach(agent)
+  const agentsService = (commandsCtx as unknown as {
+    get?: (name: string) => {
+      list?: () => readonly Agent[]
+      get?: (id: unknown) => Agent | undefined
+    } | undefined
+  }).get?.('agents')
+  for (const agent of agentsService?.list?.() ?? []) syncAgent(agent)
+
+  const findAgentForSession = (session: { id?: unknown }): Agent | undefined => {
+    const live = (commandsCtx as unknown as {
+      get?: (name: string) => {
+        list?: () => readonly Agent[]
+        get?: (id: unknown) => Agent | undefined
+      } | undefined
+    }).get?.('agents')
+    const fromRegistry = (session?.id !== undefined ? live?.get?.(session.id) : undefined)
+      ?? live?.list?.().find(candidate => (candidate as unknown as { session?: unknown }).session === session)
+    if (fromRegistry !== undefined) return fromRegistry
+    for (const candidate of registrations.keys()) {
+      if ((candidate as { session?: unknown }).session === session) return candidate as Agent
+    }
+    return undefined
+  }
 
   const offCreated = commandsCtx.on(
     'agent/created',
-    (({ agent }: { agent: Agent }) => { attach(agent) }) as never,
+    (({ agent }: { agent: Agent }) => { syncAgent(agent) }) as never,
+  ) as unknown as (() => void) | undefined
+  const offSessionEvent = commandsCtx.on(
+    'session/event',
+    ((session: { id?: unknown }, event: { type?: string; data?: { model?: unknown; header?: { config?: { model?: unknown } } } }) => {
+      if (event?.type !== 'model/selection' && event?.type !== 'request/header') return
+      const agent = findAgentForSession(session)
+      if (agent === undefined) return
+      const eventModel = event.type === 'model/selection'
+        ? event.data?.model
+        : event.data?.header?.config?.model
+      syncAgent(agent, typeof eventModel === 'string' ? eventModel : undefined)
+    }) as never,
   ) as unknown as (() => void) | undefined
   const offDisposed = commandsCtx.on(
     'agent/disposed',
     (({ agent }: { agent: Agent }) => {
-      const off = disposers.get(agent)
-      disposers.delete(agent)
-      off?.()
+      const entry = registrations.get(agent)
+      registrations.delete(agent)
+      entry?.dispose()
     }) as never,
   ) as unknown as (() => void) | undefined
 
   return async () => {
     offCreated?.()
+    offSessionEvent?.()
     offDisposed?.()
-    for (const off of disposers.values()) off()
-    disposers.clear()
+    for (const entry of registrations.values()) entry.dispose()
+    registrations.clear()
     await Promise.allSettled(active)
   }
 }
@@ -243,7 +318,7 @@ export function installGlobalCompactCommand(ctx: Context): void {
 export function apply(ctx: Context): void {
   const commands = (ctx as CommandContext).commands
   const active = new Set<Promise<CommandResult>>()
-  const definition = createCompactDefinition(ctx, active)
+  const definition = createCompactDefinition(ctx, active, true)
   ctx.effect(function* () {
     yield async () => { await Promise.allSettled(active) }
     yield commands.register(definition)
