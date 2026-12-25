@@ -167,7 +167,7 @@ try {
     return { utf8Bytes: Buffer.byteLength(text), o200kBaseTokens: tokenizer.encode(text).length }
   }
   const result = {
-    generatedAt: new Date().toISOString(), runtimeVersion: '0.3.0-rc.4', node: process.version,
+    generatedAt: new Date().toISOString(), runtimeVersion: '0.3.0-rc.5', node: process.version,
     platform: platform(), arch: arch(), cpu: cpus()[0]?.model, samples,
     methodology: {
       setup: 'Real Cordis scopes, ToolsService, native executor, official FS/search/pwsh/todo tool registrations and the actual tool-policy plugin; lightweight Agent owners and preset identity table, no AgentLoop/model/OS or file I/O.',

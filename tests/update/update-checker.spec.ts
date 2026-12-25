@@ -96,6 +96,9 @@ describe('Codex Harness update checker and store', () => {
   it('validates update results and updates store snapshot for settings notices', async () => {
     expect(satisfiesHarnessDshRange('0.3.0-rc.4', '>=0.3.0-rc.1 <=0.3.0-rc.4')).toBe(true)
     expect(satisfiesHarnessDshRange('0.3.0-rc.5', '>=0.3.0-rc.1 <=0.3.0-rc.4')).toBe(false)
+    expect(satisfiesHarnessDshRange('0.3.0-rc.5', '>=0.3.0-rc.1 <=0.3.0-rc.5')).toBe(true)
+    expect(satisfiesHarnessDshRange('0.3.0-rc.6', '>=0.3.0-rc.1 <=0.3.0-rc.5')).toBe(false)
+    expect(formatHarnessDshRange('>=0.3.0-rc.1 <=0.3.0-rc.5')).toBe('0.3.0-rc.1–0.3.0-rc.5')
     expect(formatHarnessDshRange('>=0.3.0-rc.1 <=0.3.0-rc.4')).toBe('0.3.0-rc.1–0.3.0-rc.4')
     expect(formatHarnessDshRange('>=0.3.0-rc.4 <=0.3.0-rc.4')).toBe('0.3.0-rc.4')
     expect(formatHarnessDshRange('>=0.3.0 <0.4.0')).toBe('>=0.3.0 <0.4.0')

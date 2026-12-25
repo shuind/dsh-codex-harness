@@ -6,7 +6,7 @@
 - 订阅搜索、生图和子代理（`codex_subagent`）能分享给所有模型(deepseek等)用。
 - **快捷控制**：输入框调上下文大小、开 Fast，`/compact` 选远程压缩或模型摘要。
 
-适配 DeepSeek Harness `0.3.0-rc.1`–`0.3.0-rc.4`。
+适配 DeepSeek Harness `0.3.0-rc.1`–`0.3.0-rc.5`。
 
 ## Codex 混合模式
 
