@@ -1,12 +1,26 @@
 /** Shared DSH 0.3.0+ SessionData + SessionStore helpers for unit and integration tests. */
 
 import { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { buildSessionHeader, checkSessionLog, SessionId } from '@deepseek-ai/dsh-session'
 import type { Session, SessionHeaderMeta, SessionId as SessionIdType } from '@deepseek-ai/dsh-session'
 import { ArraySessionData } from '@deepseek-ai/dsh-session-data'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SessionStore, { Session as SessionClass } from '@deepseek-ai/dsh-session-store'
+
+/** Publish test agents through the same two lifecycle steps as the host loop. */
+export async function publishAgent(agent: Agent): Promise<void> {
+  const agents = agent.ctx.get('agents')!
+  const detach = agents.enter(agent)
+  agent.ctx.effect(() => detach)
+  try {
+    await agents.announce(agent, 'startup')
+  } catch (error) {
+    detach()
+    throw error
+  }
+}
 
 let detachedHostPromise: Promise<Context> | undefined
 let detachedHost: Context | undefined

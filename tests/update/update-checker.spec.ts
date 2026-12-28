@@ -98,11 +98,14 @@ describe('Codex Harness update checker and store', () => {
     expect(satisfiesHarnessDshRange('0.3.0-rc.5', '>=0.3.0-rc.1 <=0.3.0-rc.4')).toBe(false)
     expect(satisfiesHarnessDshRange('0.3.0-rc.5', '>=0.3.0-rc.1 <=0.3.0-rc.5')).toBe(true)
     expect(satisfiesHarnessDshRange('0.3.0-rc.6', '>=0.3.0-rc.1 <=0.3.0-rc.5')).toBe(false)
+    expect(satisfiesHarnessDshRange('0.4.0-rc.1', '0.4.0-rc.1')).toBe(true)
+    expect(satisfiesHarnessDshRange('0.3.0-rc.5', '0.4.0-rc.1')).toBe(false)
+    expect(satisfiesHarnessDshRange('0.4.0-rc.2', '0.4.0-rc.1')).toBe(false)
     expect(formatHarnessDshRange('>=0.3.0-rc.1 <=0.3.0-rc.5')).toBe('0.3.0-rc.1–0.3.0-rc.5')
     expect(formatHarnessDshRange('>=0.3.0-rc.1 <=0.3.0-rc.4')).toBe('0.3.0-rc.1–0.3.0-rc.4')
     expect(formatHarnessDshRange('>=0.3.0-rc.4 <=0.3.0-rc.4')).toBe('0.3.0-rc.4')
     expect(formatHarnessDshRange('>=0.3.0 <0.4.0')).toBe('>=0.3.0 <0.4.0')
-    expect(await readInstalledDshVersion()).toMatch(/^0\.3\.0-rc\.\d+$/u)
+    expect(await readInstalledDshVersion()).toBe('0.4.0-rc.1')
 
     expect(parseHarnessUpdateResult({
       status: 'update-available',

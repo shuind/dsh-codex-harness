@@ -44,27 +44,27 @@ describe('Desktop Codex hybrid preset', () => {
     expect(rows.find(row => row.id === 'codex-web-search')?.config).toEqual({ search: true, fetch: true })
     expect(rows.find(row => row.name === '@shuind/dsh-codex-harness/hybrid-executor')?.config).toEqual({
       enableInspect: true, compactSdk: true, maxRunCodeOutputChars: 16000,
+      dualTools: ['grep'],
       hiddenTools: ['todo_write'],
       deferredTools: [
         'create_goal',
         'cua_run_code',
         'get_goal',
-        'ralph',
         'schedule_create',
         'schedule_edit',
         'schedule_list',
         'schedule_view',
         'subagent_fork',
         'update_goal',
-        'workflow',
       ],
     })
     expect(rows.find(row => row.id === 'compaction-basic')?.config)
       .toEqual({ thresholdRatio: 0.9 })
     expect(rows.find(row => row.id === 'tool-result-pruner')?.config)
       .toEqual({ thresholdChars: 40_960, headChars: 20_000, tailChars: 20_000 })
-    expect(rows.find(row => row.id === 'workflow-worker-thread')?.name)
-      .toBe('@deepseek-ai/dsh-workflow-ptc')
+    expect(rows.map(row => row.name)).not.toContain('@deepseek-ai/dsh-workflow-ptc')
+    expect(rows.map(row => row.name)).not.toContain('@deepseek-ai/dsh-tool-workflow')
+    expect(rows.map(row => row.name)).not.toContain('@deepseek-ai/dsh-tool-ralph')
     expect(rows.filter(row => row.disabled === true).map(row => row.id))
       .toEqual(['tool-subagent-codex', 'tool-subagent-claude-code'])
     expect(rows.find(row => row.id === 'plan-mode')?.config)
@@ -72,7 +72,7 @@ describe('Desktop Codex hybrid preset', () => {
     expect(rows.map(row => row.id)).toEqual(expect.arrayContaining([
       'time-context', 'codex-jobs', 'tool-schedule', 'codex-web-search', 'tool-fs', 'hybrid-executor', 'tool-bash', 'tool-pwsh',
       'compaction-basic', 'command-compact', 'tool-skill', 'tool-goal', 'tool-subagent',
-      'tool-subagent-fork', 'tool-subagent-control', 'tool-workflow', 'tool-ralph', 'tool-ask-user', 'tool-todo',
+      'tool-subagent-fork', 'tool-subagent-control', 'tool-ask-user', 'tool-todo',
       'present', 'tool-document',
     ]))
   })

@@ -38,9 +38,6 @@ export function desktopCodexPreset(sourceDirectory: string, id = 'codex-hybrid')
   function adapt(rows: DesktopPresetRow[]): DesktopPresetRow[] {
     // Child discovery now belongs to the control plugin's root export.
     return rows.filter(row => row.name !== '@deepseek-ai/dsh-tool-subagent-control/list-agents').map(row => {
-      if (row.name === '@deepseek-ai/dsh-workflow-worker-thread') {
-        row.name = '@deepseek-ai/dsh-workflow-ptc'
-      }
       if (row.name === '@deepseek-ai/dsh-tool-subagent' && row.config && !Array.isArray(row.config)) {
         const { modelSelectionSettings, backgroundMode: _backgroundMode, ...config } = row.config
         row.config = modelSelectionSettings === undefined ? config : {

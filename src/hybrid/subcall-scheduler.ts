@@ -171,6 +171,7 @@ export interface HybridDispatchHost {
   readonly maxParallelSubCalls: number
   readonly maxSubCallsPerMinute: number
   readonly isDirect: (name: string) => boolean
+  readonly isSdkTool?: (name: string) => boolean
   readonly getTool: (name: string, scope?: ScopeKey) => ToolDefinition | undefined
   readonly listTools: (scope?: ScopeKey) => readonly ToolDefinition[]
 }
@@ -503,7 +504,15 @@ export function createHybridDispatch(
     if (runOver()) {
       throw new Error(`${exec.name} is over (${String(runController.signal.reason)}); ${schema.name} result discarded`)
     }
-    if (outcome.isError) throw new Error(outcome.message)
+    if (outcome.isError) {
+      if (wrapProgramValues && schema.name === 'grep' && /regex parse error/i.test(outcome.message)) {
+        const hint = host.isDirect('grep')
+          ? 'Hint: JS string literals strip single backslashes; use String.raw`...`, \\\\, or direct `grep`.'
+          : 'Hint: JS string literals strip single backslashes; use String.raw`...` or \\\\.'
+        throw new Error(`${outcome.message}\n${hint}`)
+      }
+      throw new Error(outcome.message)
+    }
     if (usesProgramImage) {
       if (outcome.programValue !== undefined) return outcome.programValue
       if (outcome.imageRemoved) {
@@ -553,8 +562,9 @@ export function createHybridDispatch(
   }, { once: true })
 
   const functions: Record<string, PtcBindingFunction> = Object.create(null) as Record<string, PtcBindingFunction>
+  const canBindSdk = host.isSdkTool ?? ((name: string) => host.allowNestedDirectTools || !host.isDirect(name))
   for (const schema of schemas) {
-    if (!host.allowNestedDirectTools && host.isDirect(schema.name)) continue
+    if (!canBindSdk(schema.name)) continue
     Object.defineProperty(functions, schema.name, { enumerable: true, value: binding(deepFreeze(schema)) })
   }
 

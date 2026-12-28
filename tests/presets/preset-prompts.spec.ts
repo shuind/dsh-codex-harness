@@ -9,7 +9,7 @@ import SystemPrompt, { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import Tools, { defineTool } from '@deepseek-ai/dsh-tools'
 import * as NativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { createLiveSessionSync, mountSessionServices } from '../fixtures/session-helper.ts'
+import { createLiveSessionSync, mountSessionServices, publishAgent } from '../fixtures/session-helper.ts'
 import Core from '../../src/entries/index.ts'
 import ToolPolicy, { Config, apply as applyPolicy } from '../../src/entries/tool-policy.ts'
 import type { Config as PolicyConfig } from '../../src/entries/tool-policy.ts'
@@ -97,7 +97,7 @@ async function fixture() {
     Object.assign(agent, { ctx: scope.ctx })
     await registry.mount(scope.ctx, id)
     return { agent, scope,
-      publish: async () => { await scope.ctx.get('agents')!.register(agent) },
+      publish: async () => { await publishAgent(agent) },
       select: (target: string) => registry.select(agent, target),
     }
   }

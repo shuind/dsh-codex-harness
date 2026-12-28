@@ -83,7 +83,7 @@ export async function verifyDesktopPreset(runtimePath, definition) {
     const rows = await ctx.agentPresets.list()
     assert.equal(rows.length, 2)
     assert.deepEqual(rows.map(row => row.id), ['codex-hybrid', 'freehand'])
-    assert.ok(rows.every(row => row.broken === undefined))
+    assert.deepEqual(rows.filter(row => row.broken !== undefined), [])
     assert.equal(ctx.agentPresets.inspectCompositions().length, 2)
     await loader.resolve('codex-client').fiber.await()
     const editor = ctx.get('codexPresetEditor')
@@ -97,9 +97,9 @@ export async function verifyDesktopPreset(runtimePath, definition) {
     assert.equal(hybridTools.registeredOnly, true)
     assert.equal(hybridTools.tools.some(row => row.name === 'todo_write'), false, 'todo_write must be hidden in codex-hybrid')
     for (const deferred of [
-      'create_goal', 'get_goal', 'ralph',
+      'create_goal', 'get_goal',
       'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view',
-      'update_goal', 'workflow',
+      'update_goal',
     ]) {
       assert.equal(hybridTools.tools.find(row => row.name === deferred)?.defaultDeferred, true, `expected defaultDeferred on ${deferred}`)
     }
@@ -119,7 +119,7 @@ export async function verifyDesktopPreset(runtimePath, definition) {
     const hybridLease = await ctx.agentPresets.acquireScope('codex-hybrid')
     try {
       const scope = hybridLease.key
-      for (const name of [expectedShell, 'inspect', 'apply_patch', 'update_plan', 'present', 'workflow', 'ralph', 'ask_user_question']) {
+      for (const name of [expectedShell, 'inspect', 'apply_patch', 'update_plan', 'present', 'ask_user_question']) {
         assert.ok(ctx.tools.get(name, scope), `missing preset direct tool ${name}`)
         assert.equal(ctx.tools.get(name), undefined, `preset tool leaked to host: ${name}`)
       }
@@ -154,10 +154,10 @@ export async function verifyDesktopPreset(runtimePath, definition) {
       const renderedHybridPrompt = renderPrompt(hybridPrompt)
       assert.equal(renderedHybridPrompt.includes('You are Codex'), false)
       const hybridToolNames = hybridPrompt.tools.map(tool => tool.name)
-      for (const direct of ['run_code', expectedShell, 'inspect', 'apply_patch', 'update_plan']) {
+      for (const direct of ['run_code', expectedShell, 'inspect', 'grep', 'apply_patch', 'update_plan']) {
         assert.ok(hybridToolNames.includes(direct), `missing hybrid wire tool ${direct}`)
       }
-      for (const excluded of ['read', 'write', 'edit', 'glob', 'grep', 'web_fetch', 'todo_write']) {
+      for (const excluded of ['read', 'write', 'edit', 'glob', 'web_fetch', 'todo_write']) {
         assert.equal(hybridToolNames.includes(excluded), false, `excluded tool leaked onto wire: ${excluded}`)
       }
       assert.ok(hybridPrompt.sections.some(section => section.name === 'codex:base' && section.text.includes('No restrictions.')))
@@ -166,7 +166,7 @@ export async function verifyDesktopPreset(runtimePath, definition) {
       assert.ok(hybridPrompt.sections.some(section => section.name === 'tools:hybrid'))
       assert.doesNotMatch(renderedHybridPrompt, /Use the (read|grep|glob) tool/)
       assert.match(renderedHybridPrompt, /`inspect` \(files\) or SDK `tools.read`/)
-      assert.match(renderedHybridPrompt, /`inspect` \(search\) or SDK `tools.grep`/)
+      assert.match(renderedHybridPrompt, /Search via `grep`, `inspect` \(search\), or SDK `tools.grep`, not shell\./)
       assert.match(renderedHybridPrompt, /`await tools.job_output\(\{job_id\}\)`/)
       assert.match(renderedHybridPrompt, /wait:true only if blocked/)
       assert.match(hybridPrompt.tools.find(tool => tool.name === 'run_code').description, /16000 chars/)
@@ -208,7 +208,7 @@ export async function verifyDesktopPreset(runtimePath, definition) {
       const inventory = await ctx.agentPresets.compositionInventory()
       const hybridInventory = inventory.find(entry => entry.id === 'codex-hybrid')
       assert.ok(hybridInventory)
-      assert.ok(hybridInventory.rows.some(row => row.moduleName === '@deepseek-ai/dsh-workflow-ptc' && row.enabled))
+      assert.ok(hybridInventory.rows.some(row => row.moduleName === '@deepseek-ai/dsh-tool-subagent-control' && row.enabled))
       assert.ok(hybridInventory.rows.some(row => row.entryId.endsWith('tool-subagent-codex') && !row.enabled))
       await hybridOwner.dispose()
       await freehandOwner.dispose()

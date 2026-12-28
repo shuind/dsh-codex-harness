@@ -11,7 +11,7 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import * as NativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { bindScopeParent, createScope, scopeOf, scopeParentOf } from '@deepseek-ai/dsh-scope'
-import { createLiveSessionSync, mountSessionServices } from '../fixtures/session-helper.ts'
+import { createLiveSessionSync, mountSessionServices, publishAgent } from '../fixtures/session-helper.ts'
 import { registerHybridDefaultDeferredTools } from '../../src/policy/deferred-tools.ts'
 import ToolPolicy, { apply, Config } from '../../src/entries/tool-policy.ts'
 import type { Config as PolicyConfig, ToolAction, ToolActionRule, ToolPolicyRule } from '../../src/entries/tool-policy.ts'
@@ -129,7 +129,7 @@ export async function harness() {
     return {
       agent,
       scoped,
-      publish: async () => { await scoped.ctx.get('agents')!.register(agent) },
+      publish: async () => { await publishAgent(agent) },
       switchPreset(next: string) {
         binding.rebind(presets.get(next)!.key)
         selected.set(id, next)

@@ -324,13 +324,13 @@ function createPresetManager(ctx: Context): PresetManagerActions {
     })
   void ready.catch(() => {})
   let boundRemote: PresetClientRemote | undefined
-  ctx.inject(['remote', 'remote.codexPresetEditor'], remoteCtx => {
+  ctx.inject(['remote', 'remote:codexPresetEditor'], remoteCtx => {
     boundRemote = (remoteCtx as unknown as { remote?: PresetClientRemote }).remote
     return () => { boundRemote = undefined }
   })
   const resolveCodexPresetEditor = (): PresetClientRemote['codexPresetEditor'] | undefined => {
     if (boundRemote !== undefined) return boundRemote.codexPresetEditor
-    const fromCtx = (ctx as unknown as { get?(key: string): unknown }).get?.('remote.codexPresetEditor')
+    const fromCtx = (ctx as unknown as { get?(key: string): unknown }).get?.('remote:codexPresetEditor')
     if (fromCtx !== undefined) return fromCtx as PresetClientRemote['codexPresetEditor']
     try {
       return (remote as unknown as PresetClientRemote | undefined)?.codexPresetEditor
@@ -464,7 +464,7 @@ export function applyWithSettingsApi(ctx: Context, api: ClientSettingsApi): void
     inject: injected,
   }, ActivityLine))
   ctx.inject(
-    ['remote', 'remote.codexPresetEditor'],
+    ['remote', 'remote:codexPresetEditor'],
     settingsCtx => api.register(settingsCtx, settings, presetManager, updateStore),
   )
 }

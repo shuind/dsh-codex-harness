@@ -1,4 +1,4 @@
-/** Automatic compaction fallback when a GPT session uses a window below DSH's 65K headroom floor. */
+/** Pre-step compaction for small model windows under a host-provided compaction engine. */
 
 import type { Context } from '@deepseek-ai/cordis'
 import { toolPairingBalancedBefore } from '@deepseek-ai/dsh-compaction'
@@ -7,7 +7,7 @@ import type { TokenMeasurement } from '@deepseek-ai/dsh-token-meter'
 import type { CodexSettings } from '../contracts/settings.ts'
 import { resolveConfiguredContextWindow } from '../contracts/ui-contracts.ts'
 
-const UPSTREAM_HEADROOM_FLOOR = 80_000
+const SMALL_WINDOW_LIMIT = 80_000
 const DEFAULT_SMALL_THRESHOLD_RATIO = 0.8
 const DEFAULT_SMALL_RETAIN_RATIO = 0.16
 
@@ -62,7 +62,6 @@ async function compactSmallWindowIfNeeded(
   header: { readonly config?: { readonly provider?: unknown; readonly model?: unknown; readonly contextWindow?: unknown } },
   signal: AbortSignal,
   currentSettings: () => CodexSettings,
-  requireBelowThreshold: boolean,
 ): Promise<void> {
   const provider = header.config?.provider
   const model = header.config?.model
@@ -91,7 +90,7 @@ async function compactSmallWindowIfNeeded(
   if (typeof effectiveWindow !== 'number'
     || !Number.isSafeInteger(effectiveWindow)
     || effectiveWindow <= 0
-    || effectiveWindow >= UPSTREAM_HEADROOM_FLOOR) return
+    || effectiveWindow >= SMALL_WINDOW_LIMIT) return
 
   const thresholdTokens = Math.max(1_024, Math.floor(effectiveWindow * DEFAULT_SMALL_THRESHOLD_RATIO))
   const retainTokens = Math.floor(effectiveWindow * DEFAULT_SMALL_RETAIN_RATIO)
@@ -107,61 +106,32 @@ async function compactSmallWindowIfNeeded(
 
   for (let attempt = 0; attempt <= 1; attempt += 1) {
     const range = selectSmallWindowRange(agent.session, measurement, retainTokens)
-    if (range === null) {
-      if (requireBelowThreshold) throw new Error('no safe compaction range can reduce context below small-window threshold')
-      return
-    }
+    if (range === null) return
     await compaction.compactRegion(range.start, range.end, agent, signal)
     measurement = tokenMeter.measure(agent.session, header)
     if (measurement.totalTokens < thresholdTokens) return
   }
-  if (requireBelowThreshold) throw new Error('compaction still above small-window threshold')
 }
 
-/** Bridge pre-step and model-switch compaction for small GPT windows under BasicCompactionEngine. */
+/** DSH 0.4 checks model switches at pre-step, before agent/request runs. */
 export function installSmallWindowCompaction(
   ctx: Context,
   currentSettings: () => CodexSettings,
-  lastRequestByAgent: WeakMap<object, unknown>,
 ): void {
-  ctx.on('agent/pre-step', (async ({ agent, signal }: { agent: AgentLike; signal: AbortSignal }, next: () => Promise<unknown>) => {
-    if (!signal.aborted) {
-      try {
-        const header = agent.session.requestHeader()
-        if (header !== undefined) await compactSmallWindowIfNeeded(ctx, agent, header, signal, currentSettings, false)
-      } catch (error) {
-        (ctx.logger as { warn?: (value: unknown) => void } | undefined)?.warn?.(error)
-      }
-    }
-    return next()
-  }) as never, { prepend: true } as never)
-
-  ctx.on('agent/request', (async (payload: { agent?: AgentLike; signal?: AbortSignal }, next: () => Promise<unknown>) => {
+  ctx.on('agent/pre-step', async ({ agent, signal, modelSelection }, next) => {
+    if (signal.aborted) return next()
+    const previous = agent.session.requestHeader()
+    if (previous === undefined) return next()
+    // A new route must not inherit the previous model's context window.
+    const switched = modelSelection !== undefined && (previous.config.provider !== modelSelection.provider
+      || previous.config.model !== modelSelection.model)
+    const header = switched ? { ...previous, config: modelSelection } : previous
     try {
-      return await next()
+      await compactSmallWindowIfNeeded(ctx, agent, header, signal, currentSettings)
     } catch (error) {
-      const code = (error as { code?: unknown } | undefined)?.code
-      const causeText = String((error as { cause?: unknown } | undefined)?.cause ?? error)
-      const agent = payload.agent
-      const resolvedConfig = agent !== undefined && typeof agent === 'object' ? lastRequestByAgent.get(agent) : undefined
-      if (!payload.signal?.aborted
-        && code === 'MODEL_SWITCH_COMPACTION_FAILED'
-        && causeText.includes('headroom tokens')
-        && agent !== undefined
-        && resolvedConfig !== undefined
-        && payload.signal !== undefined) {
-        const previous = agent.session.requestHeader()
-        await compactSmallWindowIfNeeded(
-          ctx,
-          agent,
-          { ...previous, config: resolvedConfig as Record<string, unknown> },
-          payload.signal,
-          currentSettings,
-          true,
-        )
-        return resolvedConfig
-      }
-      throw error
+      ctx.logger.warn(error)
     }
-  }) as never, { prepend: true } as never)
+    // The host still owns step admission and reports any failed model switch.
+    return next()
+  }, { prepend: true })
 }

@@ -1,6 +1,6 @@
 # 预设与提示词
 
-适用于插件 `0.3.x` 和 DeepSeek Harness `0.3.0-rc.1`–`0.3.0-rc.5`。
+适用于插件 `0.3.16` 和 DeepSeek Harness `0.4.0-rc.1`。此版混合预设不再加载宿主已移除的 `workflow` 与 `ralph`。
 
 ## 当前入口
 
@@ -23,7 +23,7 @@
 - 搜索结果按路径和行号排序。保持查询不变，把 `next offset=3 column=420` 中的值传回 `search.offset` 和 `search.column`。文件读取出现 `continue a.ts:42 column=420` 时，下一次用 `{"files":[{"path":"a.ts","lines":"42-95","column":420}]}`。没给 `column` 就省略。续读位置按 UTF-16 计，不拆开表情等代理对。每次调用重新读取，不缓存快照；文件被修改后请重新查询。底层工具自己的行长与字节上限仍然有效。
 - `inspect` 复用当前步骤允许的 `read` / `grep`，不额外授予访问权限。未启用 `read` 时只能检索匹配行，未启用 `grep` 时只能读取指定区间。部分失败保留其余结果。
 
-已有文件的局部修改直接调用 `apply_patch`。复杂筛选和新建文件使用 `run_code`；以下为 TypeScript 函数体示例，覆盖已有文件前先读取，返回摘要即可：
+已有文件的局部修改直接调用 `apply_patch`。`grep` 同时支持直调（避免 JS 字符串转义、可并行互不连坐）与 `run_code` 内 `tools.grep`（便于代码二次过滤）；复杂筛选和新建文件使用 `run_code`；以下为 TypeScript 函数体示例，覆盖已有文件前先读取，返回摘要即可：
 
 ```ts
 const { path, operation } = await tools.write({ file_path: 'example.ts', content: 'export const answer = 42\n' })
@@ -34,7 +34,7 @@ return { path, operation }
 
 后台任务结束由 DSH 自动唤醒会话。记录任务 ID，等待期间继续独立工作，不循环查询。收尾前在 `run_code` 中调用 `await tools.job_output({job_id})`；只有后续工作依赖该结果时才用 `wait: true`，等待超时不会终止任务。流式输出按增量读取，需要时在返回前提取关键内容。
 
-`write` 沿用 DSH 原生文件工具的权限、写入检查和审批，默认不注册 `edit`。`inspect` 与精简 TypeScript SDK 声明由本预设的 `enableInspect`、`compactSdk` 开启；独立使用混合执行器时两项默认关闭。预设同时补齐 DSH `0.3.0` 官方能力（`time-context`、`present`、`tool-document`、`tool-schedule`），并将 `cua_run_code` 与 `schedule_*` 纳入默认延迟集合。开启 DSH Computer Use 时，`cua_run_code` 直调可用且默认延迟（同步延迟 `computer-use:dsh-cua` 长提示词），而 Freehand 默认屏蔽 `cua_run_code` 并支持在预设方案中按需开启。
+`write` 沿用 DSH 原生文件工具的权限、写入检查和审批，默认不注册 `edit`。`inspect` 与精简 TypeScript SDK 声明由本预设的 `enableInspect`、`compactSdk` 开启；独立使用混合执行器时两项默认关闭。预设还包括 DSH 原生组件（`time-context`、`present`、`tool-document`、`tool-schedule`），并将 `cua_run_code` 与 `schedule_*` 纳入默认延迟集合。开启 DSH Computer Use 时，`cua_run_code` 直调可用且默认延迟（同步延迟 `computer-use:dsh-cua` 长提示词），而 Freehand 默认屏蔽 `cua_run_code` 并支持在预设方案中按需开启。
 
 ## 原始定义只读，提示词覆盖可编辑
 

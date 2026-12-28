@@ -370,7 +370,7 @@ describe('Codex compact command', () => {
       }),
     } as never)
 
-    installSmallWindowCompaction(ctx, () => CODEX_SETTINGS_ENTRY, new WeakMap())
+    installSmallWindowCompaction(ctx, () => CODEX_SETTINGS_ENTRY)
     await ctx.waterfall('agent/pre-step' as never, { agent, signal: new AbortController().signal } as never, async () => ({ kind: 'continue' }))
 
     expect(pruneSession).toHaveBeenCalledOnce()

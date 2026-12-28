@@ -21,7 +21,7 @@ import ToolsService, { defineTool, projectToolSchema } from '@deepseek-ai/dsh-to
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import CodexHybridExecutorPlugin, { compactPresentGuide } from '../../src/entries/hybrid-executor.ts'
 import { renderHybridToolsSdk } from '../../src/hybrid/hybrid-sdk.ts'
-import { createLiveSession, mountSessionServices } from '../fixtures/session-helper.ts'
+import { createLiveSession, mountSessionServices, publishAgent } from '../fixtures/session-helper.ts'
 
 const contexts: Context[] = []
 afterEach(async () => {
@@ -122,7 +122,7 @@ async function setupHybrid(config: Parameters<typeof CodexHybridExecutorPlugin.a
     const scoped = createScope(ctx, agent)
     bindScopeParent(agent, presetKey)
     Object.assign(agent, { ctx: scoped.ctx })
-    await scoped.ctx.get('agents')!.register(agent)
+    await publishAgent(agent)
     return agent
   }
 
@@ -1063,5 +1063,206 @@ describe('CodexHybridExecutor', () => {
     const prompt3 = await h.ctx.systemPrompt.assemble({ scope: agent, agent, toolStep: step3 })
     expect(prompt3.tools.map(tool => tool.name)).not.toContain('cua_run_code')
     expect(prompt3.sections.some(section => section.name === 'computer-use:dsh-cua')).toBe(false)
+  })
+
+  it('exposes dualTools on both wire and tools:sdk, keeps inspect working, and compacts tool:grep guidance', async () => {
+    const h = await setupHybrid({ enableInspect: true, compactSdk: true, dualTools: ['grep', 'run_code'] })
+    const tools = h.preset.ctx.get('tools')!
+    for (const toolName of ['bash', 'read', 'glob']) {
+      tools.register(defineTool({
+        name: toolName,
+        description: `Run ${toolName}`,
+        parameters: { input: { type: 'string' } },
+        isConcurrencySafe: () => toolName !== 'bash',
+        output: { schema: { type: 'json' }, render: (_a, v) => [{ type: 'text', text: JSON.stringify(v) }] },
+        execute: async args => ({ tool: toolName, input: args.input }),
+      }))
+    }
+    tools.register(defineTool({
+      name: 'grep',
+      description: 'Search file contents with a ripgrep regex.',
+      parameters: {
+        pattern: { type: 'string', required: true },
+        path: { type: 'string' },
+        include: { type: 'string' },
+      },
+      isConcurrencySafe: () => true,
+      output: {
+        schema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            matches: {
+              type: 'array',
+              required: true,
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  path: { type: 'string', required: true },
+                  lineNumber: { type: 'integer', required: true },
+                  line: { type: 'string', required: true },
+                },
+              },
+            },
+          },
+        },
+        render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+      },
+      execute: async args => ({
+        matches: [{ path: args.path ?? 'src/a.ts', lineNumber: 7, line: `hit:${args.pattern}` }],
+      }),
+    }))
+    h.preset.ctx.get('systemPrompt')!.section({
+      name: 'tool:grep',
+      order: 100,
+      text: 'Use the grep tool — not shell grep or rg — to search file contents. Use read on a matched file when you need surrounding context.',
+    })
+
+    const agent = await h.spawnAgent()
+    const step = ToolStep.capture(h.ctx.tools, agent)
+    const assembled = await h.ctx.systemPrompt.assemble({ scope: agent, agent, toolStep: step })
+
+    const wireNames = assembled.tools.map(tool => tool.name)
+    expect(wireNames).toContain('grep')
+    expect(wireNames).toContain('inspect')
+    expect(wireNames).toContain('run_code')
+    expect(wireNames).not.toContain('read')
+    expect(wireNames).not.toContain('glob')
+
+    const sdkText = assembled.sections.find(section => section.name === 'tools:sdk')!.text
+    expect(sdkText).toContain('grep(args:')
+    expect(sdkText).toContain('read(args:')
+    expect(sdkText).not.toContain('bash(args:')
+    expect(sdkText).not.toContain('inspect(args:')
+    expect(sdkText).not.toContain('run_code(args:')
+
+    expect(assembled.sections.find(section => section.name === 'tool:grep')?.text)
+      .toBe('Search via `grep`, `inspect` (search), or SDK `tools.grep`, not shell.')
+
+    const direct = await h.runBatch(agent, [{ name: 'grep', args: { pattern: 'alpha' } }])
+    expect(direct.results[0]!.result).toMatchObject({
+      isError: false,
+      value: { matches: [{ path: 'src/a.ts', lineNumber: 7, line: 'hit:alpha' }] },
+    })
+
+    const nested = await h.runBatch(agent, [{
+      name: 'run_code',
+      args: {
+        description: 'Call dual grep inside run_code',
+        code: 'return (await tools.grep({ pattern: "beta" })).matches[0].line',
+      },
+    }])
+    expect(nested.results[0]!.result).toMatchObject({
+      isError: false,
+      value: { result: 'hit:beta' },
+    })
+
+    const inspected = await h.runBatch(agent, [{
+      name: 'inspect',
+      args: { search: { pattern: 'gamma', context: 0 } },
+    }])
+    expect(inspected.results[0]!.result.isError).toBe(false)
+    expect(inspected.results[0]!.result.value).toContain('hit:gamma')
+
+    const blockedDirect = await h.runBatch(agent, [{
+      name: 'run_code',
+      args: {
+        description: 'Reject non-dual direct tool inside run_code',
+        code: 'return await tools.bash({ input: "nope" })',
+      },
+    }])
+    expect(blockedDirect.results[0]!.result.isError).toBe(true)
+  })
+
+  it('synchronizes hide and defer overlays across both wire and SDK for dualTools', async () => {
+    const hHidden = await setupHybrid({ dualTools: ['grep'], hiddenTools: ['grep'] })
+    hHidden.registerStandardTools(hHidden.preset.ctx)
+    const hiddenAgent = await hHidden.spawnAgent()
+    const hiddenPrompt = await hHidden.ctx.systemPrompt.assemble({
+      scope: hiddenAgent,
+      agent: hiddenAgent,
+      toolStep: ToolStep.capture(hHidden.ctx.tools, hiddenAgent),
+    })
+    expect(hiddenPrompt.tools.map(tool => tool.name)).not.toContain('grep')
+    expect(hiddenPrompt.sections.find(section => section.name === 'tools:sdk')?.text).not.toContain('grep')
+
+    const hDeferred = await setupHybrid({ dualTools: ['grep'], deferredTools: ['grep'] })
+    hDeferred.registerStandardTools(hDeferred.preset.ctx)
+    const deferredAgent = await hDeferred.spawnAgent()
+    const before = await hDeferred.ctx.systemPrompt.assemble({
+      scope: deferredAgent,
+      agent: deferredAgent,
+      toolStep: ToolStep.capture(hDeferred.ctx.tools, deferredAgent),
+    })
+    expect(before.tools.map(tool => tool.name)).not.toContain('grep')
+    expect(before.sections.find(section => section.name === 'tools:sdk')?.text).not.toContain('grep')
+
+    const activated = await hDeferred.runBatch(deferredAgent, [{ name: 'activate_tools', args: { names: ['grep'] } }])
+    expect(activated.results[0]!.result).toMatchObject({
+      isError: false,
+      value: { activated: ['grep'], alreadyActive: [], unknown: [] },
+    })
+
+    const after = await hDeferred.ctx.systemPrompt.assemble({
+      scope: deferredAgent,
+      agent: deferredAgent,
+      toolStep: ToolStep.capture(hDeferred.ctx.tools, deferredAgent),
+    })
+    expect(after.tools.map(tool => tool.name)).toContain('grep')
+    expect(after.sections.find(section => section.name === 'tools:sdk')?.text).toContain('grep')
+
+    const both = await hDeferred.runBatch(deferredAgent, [
+      { name: 'grep', args: { input: 'wire' } },
+      { name: 'run_code', args: { description: 'Nested deferred dual grep', code: 'return (await tools.grep({ input: "sdk" })).input' } },
+    ])
+    expect(both.results[0]!.result).toMatchObject({ isError: false, value: { tool: 'grep', input: 'wire' } })
+    expect(both.results[1]!.result).toMatchObject({ isError: false, value: { result: 'sdk' } })
+  })
+
+  it('appends a JS escaping hint only when tools.grep fails with a regex parse error inside run_code', async () => {
+    const setupGrepError = async (dual: boolean) => {
+      const h = await setupHybrid({ dualTools: dual ? ['grep'] : [] })
+      h.preset.ctx.get('tools')!.register(defineTool({
+        name: 'grep',
+        description: 'Failing grep fixture',
+        parameters: { pattern: { type: 'string', required: true } },
+        output: { schema: { type: 'json' }, render: () => [] },
+        execute: async args => {
+          if (args.pattern === 'missing') throw new Error('path not found')
+          throw new Error('grep pattern rejected by ripgrep: rg: regex parse error: unclosed group')
+        },
+      }))
+      const agent = await h.spawnAgent()
+      return { h, agent }
+    }
+
+    const dualCase = await setupGrepError(true)
+    const nestedDualErr = await dualCase.h.runBatch(dualCase.agent, [{
+      name: 'run_code',
+      args: { description: 'Bad grep regex in run_code', code: 'return await tools.grep({ pattern: "foo(" })' },
+    }])
+    const nestedDualText = nestedDualErr.results[0]!.result.error?.message ?? ''
+    expect(nestedDualText).toContain('regex parse error')
+    expect(nestedDualText).toContain('String.raw')
+    expect(nestedDualText).toContain('direct `grep`')
+
+    const directErr = await dualCase.h.runBatch(dualCase.agent, [{ name: 'grep', args: { pattern: 'foo(' } }])
+    expect(directErr.results[0]!.result.error?.message ?? '').not.toContain('String.raw')
+
+    const otherErr = await dualCase.h.runBatch(dualCase.agent, [{
+      name: 'run_code',
+      args: { description: 'Non-regex grep error', code: 'return await tools.grep({ pattern: "missing" })' },
+    }])
+    expect(otherErr.results[0]!.result.error?.message ?? '').not.toContain('String.raw')
+
+    const sdkOnlyCase = await setupGrepError(false)
+    const nestedSdkErr = await sdkOnlyCase.h.runBatch(sdkOnlyCase.agent, [{
+      name: 'run_code',
+      args: { description: 'Bad grep regex in SDK-only mode', code: 'return await tools.grep({ pattern: "foo(" })' },
+    }])
+    const nestedSdkText = nestedSdkErr.results[0]!.result.error?.message ?? ''
+    expect(nestedSdkText).toContain('String.raw')
+    expect(nestedSdkText).not.toContain('direct `grep`')
   })
 })

@@ -72,6 +72,8 @@ export interface Config {
   maxRunCodeOutputChars: number
   /** Native wire tools kept directly callable (not placed in `tools:sdk`). */
   directTools: string[]
+  /** Tools exposed both directly on the wire and inside `run_code` (`tools:sdk`). */
+  dualTools: string[]
   /** Source tools hidden from the preset scope while keeping companion plugins (e.g. `todos` projection). */
   hiddenTools: string[]
   /** Unconditional tools deferred via `activate_tools` / `deferLoading: true` by default. */
@@ -91,6 +93,7 @@ export const Config: z<Partial<Config>, Config> = z.object({
   compactSdk: z.boolean().default(false),
   maxRunCodeOutputChars: z.natural().default(0),
   directTools: z.array(z.string()).default([...DEFAULT_HYBRID_DIRECT_TOOLS]),
+  dualTools: z.array(z.string()).default([]),
   hiddenTools: z.array(z.string()).default([]),
   deferredTools: z.array(z.string()).default([]),
   allowNestedDirectTools: z.boolean().default(false),
@@ -173,6 +176,7 @@ export class CodexHybridExecutor implements ToolRegistry {
   private readonly dispatchHost: HybridDispatchHost
   private readonly config: Config
   private readonly directTools: ReadonlySet<string>
+  private readonly dualTools: ReadonlySet<string>
   private readonly hiddenTools: ReadonlySet<string>
   private readonly calls: HybridProgramCalls
   private readonly compactedDirect = new WeakMap<ToolDefinition, ToolDefinition>()
@@ -185,7 +189,11 @@ export class CodexHybridExecutor implements ToolRegistry {
     }
     const directTools = new Set(this.config.directTools.map(item => item.trim()).filter(Boolean))
     if (this.config.enableInspect) directTools.add('inspect')
+    const dualTools = new Set(this.config.dualTools.map(item => item.trim()).filter(Boolean))
+    dualTools.delete(RUN_CODE_NAME)
+    for (const name of dualTools) directTools.add(name)
     this.directTools = directTools
+    this.dualTools = dualTools
     this.hiddenTools = new Set(this.config.hiddenTools.map(item => item.trim()).filter(Boolean))
     this.calls = new HybridProgramCalls(ctx)
     const pipeline = new ToolExecutionPipeline(ctx, {
@@ -206,7 +214,7 @@ export class CodexHybridExecutor implements ToolRegistry {
           if (name === RUN_CODE_NAME || this.isDirectTool(name)) return undefined
           return new ToolNotFoundError(name, [RUN_CODE_NAME])
         }
-        if (!this.config.allowNestedDirectTools && (name === RUN_CODE_NAME || this.isDirectTool(name))) {
+        if (!this.isSdkTool(name)) {
           return new ToolNotFoundError(name)
         }
         return undefined
@@ -218,6 +226,7 @@ export class CodexHybridExecutor implements ToolRegistry {
       maxParallelSubCalls: this.config.maxParallelSubCalls,
       maxSubCallsPerMinute: this.config.maxSubCallsPerMinute,
       isDirect: name => this.isDirectTool(name),
+      isSdkTool: name => this.isSdkTool(name),
       getTool: (name, scope) => this.registeredTool(name, scope),
       listTools: scope => this.registeredTools(scope),
     }
@@ -342,18 +351,25 @@ export class CodexHybridExecutor implements ToolRegistry {
       active.has('apply_patch') && this.isDirectTool('apply_patch') && '`apply_patch` for edits',
       active.has('write') && !this.isDirectTool('write') && `SDK \`write\` for new/full files (read first; ${emitVerb} just path/operation.)`,
     ].filter(Boolean)
-    return `Call wire tools directly; SDK methods only in \`run_code\`.${prefs.length > 0 ? ` Prefer ${prefs.join(', ')}.` : ''}`
+    return `Call wire tools directly; SDK-only methods in \`run_code\`.${prefs.length > 0 ? ` Prefer ${prefs.join(', ')}.` : ''}`
   }
 
   isDirectTool(name: string): boolean {
     return this.directTools.has(name)
   }
 
+  isDualTool(name: string): boolean {
+    return this.dualTools.has(name)
+  }
+
+  isSdkTool(name: string): boolean {
+    if (name === RUN_CODE_NAME || this.hiddenTools.has(name)) return false
+    return this.config.allowNestedDirectTools || this.dualTools.has(name) || !this.isDirectTool(name)
+  }
+
   renderSdk(tools: readonly ToolDefinition[]): string {
     const runtime = requirePtcRuntime(this.ctx)
-    const sdkTools = tools.filter(definition =>
-      !this.hiddenTools.has(definition.name)
-      && (this.config.allowNestedDirectTools || !this.isDirectTool(definition.name)))
+    const sdkTools = tools.filter(definition => this.isSdkTool(definition.name))
     return renderHybridToolsSdk(
       sdkTools.map(definition => ({
         ...projectToolSchema(definition, false),

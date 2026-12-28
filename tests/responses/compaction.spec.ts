@@ -48,6 +48,7 @@ function sessionWithDurableContext(
   contextWindow: number,
   body = '',
   headerContextWindow?: number,
+  route = { provider: PROVIDER, model: MODEL },
 ): Session {
   const session = createDetachedSessionSync(SessionId('codex-compaction-context'))
   for (let turn = 1; turn <= 3; turn += 1) {
@@ -61,14 +62,13 @@ function sessionWithDurableContext(
       session.append('request/header', {
         header: {
           config: {
-            provider: PROVIDER,
-            model: MODEL,
+            ...route,
             ...headerContextWindow === undefined ? {} : { contextWindow: headerContextWindow },
           },
         },
         reason: 'initial',
       })
-      session.append('request/context', { provider: PROVIDER, model: MODEL, contextWindow })
+      session.append('request/context', { ...route, contextWindow })
     }
     session.append('assistant/message', {
       turn,
@@ -76,7 +76,7 @@ function sessionWithDurableContext(
       message: createMessage({
         role: 'assistant',
         content: [{ type: 'text', text: `${body}assistant ${turn}` }],
-        source: { kind: 'model', provider: PROVIDER, model: MODEL },
+        source: { kind: 'model', ...route },
       }),
       stream: [],
     }, { surfaceOp: 'append' })
@@ -98,6 +98,35 @@ function pressureMeasurement(session: Session, totalTokens: number): TokenMeasur
   }
 }
 
+// Pressure compaction in DSH 0.4 commits directly. Stub only the model and token
+// measurement so the real range selection, summary and checkpoint all run.
+function provideSummaryServices(
+  ctx: Context,
+  session: Session,
+  totalTokens: number,
+  adapterWindow: number | null = 262_144,
+) {
+  const stream = vi.fn((_options: Record<string, unknown>) => {
+    return (async function* () {
+      const summary = '<codex-remote-compaction>opaque</codex-remote-compaction>'
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'text-delta', index: 0, text: summary }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: summary } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    })()
+  })
+  const resolveModelInfo = async (provider: string, model: string): Promise<LlmResolvedModelInfo> => ({
+    provider, id: model, name: model,
+    ...(adapterWindow === null ? {} : { context: { contextWindow: adapterWindow } }),
+  })
+  ctx.provide('llm', { resolveModelInfo, stream } as never)
+  ctx.provide('tokenMeter', {
+    measure: () => pressureMeasurement(session, session.surface.replaceGeneration > 0 ? 0 : totalTokens),
+    estimateMessage: () => 0,
+  } as never)
+  return stream
+}
+
 async function compactionCtx(): Promise<Context> {
   const ctx = new Context()
   await mountSessionServices(ctx)
@@ -105,6 +134,21 @@ async function compactionCtx(): Promise<Context> {
 }
 
 describe('Codex compaction context capacity', () => {
+  it('fits the summary minimum to each route while respecting explicit budgets', async () => {
+    const ctx = await compactionCtx()
+    ctx.provide('llm', {} as never)
+    const compact = new CodexCompactionEngine(ctx, {
+      auto: false,
+      modelPolicies: [
+        { provider: PROVIDER, model: 'short', maxTokens: 2_048 },
+        { provider: PROVIDER, model: 'small', headroomTokens: 4_096 },
+        { provider: PROVIDER, model: 'explicit', minSummaryTokens: 5_000 },
+      ],
+    })
+    expect(compact.config.minSummaryTokens).toBe(6_144)
+    expect(compact.config.modelPolicies.map(policy => policy.minSummaryTokens)).toEqual([2_048, 3_072, 5_000])
+  })
+
   it('does not use the adapter default when request/context records a 400K override', async () => {
     const ctx = await compactionCtx()
     const session = sessionWithDurableContext(400_000)
@@ -119,108 +163,54 @@ describe('Codex compaction context capacity', () => {
     ctx.provide('tokenMeter', { measure: () => measurement } as never)
 
     const compact = new CodexCompactionEngine(ctx, { auto: false })
-    const compactRegion = vi.spyOn(compact, 'compactRegion')
-
     await expect(compact.compactIfNeeded({
       session,
       options: { provider: PROVIDER, model: MODEL },
     } as never, 'pressure', new AbortController().signal)).resolves.toBeNull()
 
     expect(resolveModelInfo).toHaveBeenCalledOnce()
-    expect(compactRegion).not.toHaveBeenCalled()
+    expect(session.surface.replaceGeneration).toBe(0)
   })
 
-  it('uses the 400K override when evaluating routed pressure budgets', async () => {
+  it.each([
+    { name: 'uses the 400K override when evaluating routed pressure budgets',
+      window: 400_000, total: 381_000, thresholdRatio: 0.95, expected: 400_000 },
+    { name: 'uses the live Codex setting when DSH reports only the model default',
+      window: 262_144, total: 361_000, settings: { contextWindow: 400_000 }, expected: 400_000 },
+    { name: 'uses the changed live setting instead of a stale request-header override',
+      window: 400_000, header: 400_000, total: 95_000, settings: { contextWindow: 100_000 }, expected: 100_000 },
+    { name: 'returns to the model default after the live override is removed',
+      window: 400_000, header: 400_000, total: 250_000, settings: { fast: false }, expected: undefined },
+    { name: 'uses an explicit override even when the adapter has no context metadata',
+      window: 100_000, total: 95_000, adapter: null, settings: { contextWindow: 100_000 }, expected: 100_000 },
+    { name: 'compacts a 64K window without a headroom failure',
+      window: 64_000, total: 56_000, settings: { contextWindow: 64_000 }, expected: 64_000 },
+  ])('$name', async ({ window, header, total, thresholdRatio, settings, expected, adapter }) => {
     const ctx = await compactionCtx()
-    const session = sessionWithDurableContext(400_000)
-    let totalTokens = 381_000
-    const resolveModelInfo = vi.fn(async (): Promise<LlmResolvedModelInfo> => ({
-      provider: PROVIDER,
-      id: MODEL,
-      name: MODEL,
-      context: { contextWindow: 262_144 },
-    }))
-    ctx.provide('llm', { resolveModelInfo } as never)
-    ctx.provide('tokenMeter', { measure: () => pressureMeasurement(session, totalTokens) } as never)
-
+    const session = sessionWithDurableContext(window, '', header)
+    if (settings !== undefined) ctx.provide('codexPreferences', { current: () => settings } as never)
+    const stream = provideSummaryServices(ctx, session, total, adapter)
     const compact = new CodexCompactionEngine(ctx, {
-      auto: false,
-      compactionRetries: 0,
-      thresholdRatio: 0.95,
+      auto: false, ...(thresholdRatio === undefined ? {} : { thresholdRatio }),
     })
-    const compactRegion = vi.spyOn(compact, 'compactRegion').mockImplementation(async () => {
-      totalTokens = 0
-      return {} as never
-    })
-
-    await compact.compactIfNeeded({
-      session,
-      options: { provider: PROVIDER, model: MODEL },
+    const result = await compact.compactIfNeeded({
+      session, options: { provider: PROVIDER, model: MODEL },
     } as never, 'pressure', new AbortController().signal)
-
-    expect(compactRegion).toHaveBeenCalledOnce()
-  })
-
-  it('uses the live Codex setting when official DSH reports only the model default', async () => {
-    const ctx = await compactionCtx()
-    const session = sessionWithDurableContext(262_144)
-    let totalTokens = 321_000
-    ctx.provide('codexPreferences', {
-      current: () => ({ contextWindow: 400_000 }),
-    } as never)
-    const resolveModelInfo = vi.fn(async (): Promise<LlmResolvedModelInfo> => ({
-      provider: PROVIDER,
-      id: MODEL,
-      name: MODEL,
-      context: { contextWindow: 262_144 },
-    }))
-    ctx.provide('llm', { resolveModelInfo } as never)
-    ctx.provide('tokenMeter', { measure: () => pressureMeasurement(session, totalTokens) } as never)
-
-    const compact = new CodexCompactionEngine(ctx, { auto: false, compactionRetries: 0 })
-    const compactRegion = vi.spyOn(compact, 'compactRegion').mockImplementation(async () => {
-      totalTokens = 0
-      return {} as never
-    })
-
-    await compact.compactIfNeeded({
-      session,
-      options: { provider: PROVIDER, model: MODEL },
-    } as never, 'pressure', new AbortController().signal)
-
-    expect(compactRegion).toHaveBeenCalledOnce()
+    expect(result).not.toBeNull()
+    expect(session.surface.replaceGeneration).toBe(1)
+    expect(stream).toHaveBeenCalledOnce()
+    expect(stream.mock.calls[0]![0].contextWindow).toBe(expected)
   })
 
   it.each(['pressure', 'region'] as const)('passes the current capacity into auxiliary summaries via %s', async mode => {
     const ctx = await compactionCtx()
     const session = sessionWithDurableContext(mode === 'region' ? 400_000 : 262_144)
-    let summaryOptions: Record<string, unknown> | undefined
     if (mode === 'pressure') ctx.provide('codexPreferences', {
       current: () => ({ contextWindow: 400_000 }),
     } as never)
-    const resolveModelInfo = vi.fn(async (): Promise<LlmResolvedModelInfo> => ({
-      provider: PROVIDER,
-      id: MODEL,
-      name: MODEL,
-      context: { contextWindow: 262_144 },
-    }))
-    const stream = vi.fn((options: Record<string, unknown>) => {
-      summaryOptions = options
-      return (async function* () {
-        const summary = '<codex-remote-compaction>opaque</codex-remote-compaction>'
-        yield { type: 'block-start', index: 0, blockType: 'text' }
-        yield { type: 'text-delta', index: 0, text: summary }
-        yield { type: 'block-end', index: 0, block: { type: 'text', text: summary } }
-        yield { type: 'finish', reason: { kind: 'stop' } }
-      })()
-    })
-    ctx.provide('llm', { resolveModelInfo, stream } as never)
-    ctx.provide('tokenMeter', {
-      measure: () => pressureMeasurement(session, session.surface.replaceGeneration > 0 ? 0 : 381_000),
-      estimateMessage: () => 0,
-    } as never)
+    const stream = provideSummaryServices(ctx, session, 381_000)
 
-    const compact = new CodexCompactionEngine(ctx, { auto: false, compactionRetries: 0 })
+    const compact = new CodexCompactionEngine(ctx, { auto: false })
 
     const agent = { session, options: { provider: PROVIDER, model: MODEL } }
     const signal = new AbortController().signal
@@ -230,7 +220,7 @@ describe('Codex compaction context capacity', () => {
     await expect(operation).resolves.not.toBeNull()
 
     expect(stream).toHaveBeenCalledOnce()
-    expect(summaryOptions).toMatchObject({
+    expect(stream.mock.calls[0]![0]).toMatchObject({
       provider: PROVIDER,
       model: MODEL,
       contextWindow: 400_000,
@@ -246,95 +236,6 @@ describe('Codex compaction context capacity', () => {
       data: { source: { kind: 'compact-checkpoint', compactionId: expect.any(String) } },
     })
     expect(JSON.stringify(checkpoint)).toContain('<codex-remote-compaction>opaque</codex-remote-compaction>')
-  })
-
-  it('uses the changed live setting instead of a stale request-header override', async () => {
-    const ctx = await compactionCtx()
-    const session = sessionWithDurableContext(400_000, '', 400_000)
-    let totalTokens = 150_000
-    ctx.provide('codexPreferences', {
-      current: () => ({ contextWindow: 100_000 }),
-    } as never)
-    const resolveModelInfo = vi.fn(async (): Promise<LlmResolvedModelInfo> => ({
-      provider: PROVIDER,
-      id: MODEL,
-      name: MODEL,
-      context: { contextWindow: 262_144 },
-    }))
-    ctx.provide('llm', { resolveModelInfo } as never)
-    ctx.provide('tokenMeter', { measure: () => pressureMeasurement(session, totalTokens) } as never)
-
-    const compact = new CodexCompactionEngine(ctx, { auto: false, compactionRetries: 0 })
-    const compactRegion = vi.spyOn(compact, 'compactRegion').mockImplementation(async () => {
-      totalTokens = 0
-      return {} as never
-    })
-
-    await compact.compactIfNeeded({
-      session,
-      options: { provider: PROVIDER, model: MODEL },
-    } as never, 'pressure', new AbortController().signal)
-
-    expect(compactRegion).toHaveBeenCalledOnce()
-  })
-
-  it('returns to the model default after the live override is removed', async () => {
-    const ctx = await compactionCtx()
-    const session = sessionWithDurableContext(400_000, '', 400_000)
-    let totalTokens = 250_000
-    ctx.provide('codexPreferences', {
-      current: () => ({ fast: false }),
-    } as never)
-    const resolveModelInfo = vi.fn(async (): Promise<LlmResolvedModelInfo> => ({
-      provider: PROVIDER,
-      id: MODEL,
-      name: MODEL,
-      context: { contextWindow: 262_144 },
-    }))
-    ctx.provide('llm', { resolveModelInfo } as never)
-    ctx.provide('tokenMeter', { measure: () => pressureMeasurement(session, totalTokens) } as never)
-
-    const compact = new CodexCompactionEngine(ctx, { auto: false, compactionRetries: 0 })
-    const compactRegion = vi.spyOn(compact, 'compactRegion').mockImplementation(async () => {
-      totalTokens = 0
-      return {} as never
-    })
-
-    await compact.compactIfNeeded({
-      session,
-      options: { provider: PROVIDER, model: MODEL },
-    } as never, 'pressure', new AbortController().signal)
-
-    expect(compactRegion).toHaveBeenCalledOnce()
-  })
-
-  it('uses an explicit override even when the adapter has no context metadata', async () => {
-    const ctx = await compactionCtx()
-    const session = sessionWithDurableContext(100_000)
-    const measurement = pressureMeasurement(session, 150_000)
-    ctx.provide('codexPreferences', {
-      current: () => ({ contextWindow: 100_000 }),
-    } as never)
-    const resolveModelInfo = vi.fn(async (): Promise<LlmResolvedModelInfo> => ({
-      provider: PROVIDER,
-      id: MODEL,
-      name: MODEL,
-    }))
-    ctx.provide('llm', { resolveModelInfo } as never)
-    ctx.provide('tokenMeter', { measure: () => measurement } as never)
-
-    const compact = new CodexCompactionEngine(ctx, { auto: false, compactionRetries: 0 })
-    const compactRegion = vi.spyOn(compact, 'compactRegion').mockImplementation(async () => {
-      measurement.totalTokens = 0
-      return {} as never
-    })
-
-    await compact.compactIfNeeded({
-      session,
-      options: { provider: PROVIDER, model: MODEL },
-    } as never, 'pressure', new AbortController().signal)
-
-    expect(compactRegion).toHaveBeenCalledOnce()
   })
 
   it('loads through Cordis Loader and leaves a 250K session below pressure', async () => {
@@ -408,18 +309,27 @@ describe('Codex compaction context capacity', () => {
     }
   })
 
-  it('compacts a 64k context window natively in CodexCompactionEngine without headroom failure', async () => {
+  it('prices the selected model before a switch and preserves the host step decision', async () => {
     const ctx = await compactionCtx()
-    const session = sessionWithDurableContext(64_000)
-    let totalTokens = 55_000
-    ctx.provide('codexPreferences', { current: () => ({ contextWindow: 64_000 }) } as never)
-    ctx.provide('llm', { resolveModelInfo: async () => ({ provider: PROVIDER, id: MODEL, name: MODEL, context: { contextWindow: 262_144 } }) } as never)
-    ctx.provide('tokenMeter', { measure: () => pressureMeasurement(session, totalTokens) } as never)
-
-    const compact = new CodexCompactionEngine(ctx, { auto: false, compactionRetries: 0 })
-    const compactRegion = vi.spyOn(compact, 'compactRegion').mockImplementation(async () => { totalTokens = 0; return {} as never })
-    await expect(compact.compactIfNeeded({ session, options: { provider: PROVIDER, model: MODEL } } as never, 'pressure', new AbortController().signal)).resolves.toEqual({})
+    const session = sessionWithDurableContext(400_000, '', 400_000)
+    const modelSelection = { provider: 'deepseek', model: 'deepseek-chat' }
+    let total = 56_000
+    const compactRegion = vi.fn(async () => { total = 10_000 })
+    ctx.provide('compaction', { compactRegion } as never)
+    ctx.provide('llm', { resolveModelInfo: async () => ({ context: { contextWindow: 64_000 } }) } as never)
+    const measure = vi.fn(() => pressureMeasurement(session, total))
+    ctx.provide('tokenMeter', { measure } as never)
+    installSmallWindowCompaction(ctx, () => CODEX_SETTINGS_ENTRY)
+    const admit = vi.fn(async () => ({ kind: 'reject' as const }))
+    const decision = await ctx.waterfall('agent/pre-step', {
+      agent: { ctx, session }, modelSelection, signal: new AbortController().signal,
+    } as never, admit)
+    expect(measure).toHaveBeenCalledWith(session, expect.objectContaining({ config: modelSelection }))
     expect(compactRegion).toHaveBeenCalledOnce()
+    expect(compactRegion).toHaveBeenCalledBefore(admit)
+    expect(admit).toHaveBeenCalledOnce()
+    expect(decision).toEqual({ kind: 'reject' })
+    expect(session.requestHeader()?.config.model).toBe(MODEL)
   })
 
   it('bridges pre-step compaction for 64k openai-codex sessions under upstream BasicCompactionEngine', async () => {
@@ -430,9 +340,9 @@ describe('Codex compaction context capacity', () => {
     ctx.provide('llm', { resolveModelInfo: async () => ({ provider: 'openai-codex', id: 'gpt-6.1-sol', name: 'GPT-6.1-Sol', context: { contextWindow: 64_000 } }) } as never)
     ctx.provide('tokenMeter', { measure: () => pressureMeasurement(session, totalTokens) } as never)
 
-    const upstream = new BasicCompactionEngine(ctx, { auto: true, compactionRetries: 0 })
+    const upstream = new BasicCompactionEngine(ctx, { auto: true })
     const compactRegion = vi.spyOn(upstream, 'compactRegion').mockImplementation(async () => { totalTokens = 10_000; return {} as never })
-    installSmallWindowCompaction(ctx, () => ({ ...CODEX_SETTINGS_ENTRY }), new WeakMap())
+    installSmallWindowCompaction(ctx, () => ({ ...CODEX_SETTINGS_ENTRY }))
 
     await ctx.waterfall('agent/pre-step', {
       agent: { ctx, session },
@@ -444,37 +354,34 @@ describe('Codex compaction context capacity', () => {
 
   it('compacts non-GPT sessions using per-route contextWindowOverrides in both CodexCompactionEngine and small-window bridge', async () => {
     const ctx = await compactionCtx()
-    const session = sessionWithDurableContext(64_000)
-    session.append('request/header', { header: { config: { provider: 'deepseek', model: 'deepseek-chat' } }, reason: 'initial' })
-    let totalTokens = 55_000
+    const route = { provider: 'deepseek', model: 'deepseek-chat' }
+    const session = sessionWithDurableContext(64_000, '', undefined, route)
     const settings = {
       ...CODEX_SETTINGS_ENTRY,
       contextWindow: 400_000,
       contextWindowOverrides: { 'deepseek/deepseek-chat': 64_000 },
     }
     ctx.provide('codexPreferences', { current: () => settings } as never)
-    ctx.provide('llm', { resolveModelInfo: async () => ({ provider: 'deepseek', id: 'deepseek-chat', name: 'DeepSeek', context: { contextWindow: 128_000 } }) } as never)
-    ctx.provide('tokenMeter', { measure: () => pressureMeasurement(session, totalTokens) } as never)
-
-    const compact = new CodexCompactionEngine(ctx, { auto: false, compactionRetries: 0 })
-    const compactRegion = vi.spyOn(compact, 'compactRegion').mockImplementation(async () => { totalTokens = 10_000; return {} as never })
+    const stream = provideSummaryServices(ctx, session, 56_000, 128_000)
+    const compact = new CodexCompactionEngine(ctx, { auto: false })
     await expect(compact.compactIfNeeded(
-      { session, options: { provider: 'deepseek', model: 'deepseek-chat' } } as never,
+      { session, options: route } as never,
       'pressure',
       new AbortController().signal,
-    )).resolves.toEqual({})
-    expect(compactRegion).toHaveBeenCalledOnce()
+    )).resolves.not.toBeNull()
+    expect(stream).toHaveBeenCalledOnce()
+    expect(stream.mock.calls[0]![0]).toMatchObject({ ...route, contextWindow: 64_000 })
+    expect(session.surface.replaceGeneration).toBe(1)
 
     const upstreamCtx = await compactionCtx()
-    const upstreamSession = sessionWithDurableContext(64_000)
-    upstreamSession.append('request/header', { header: { config: { provider: 'deepseek', model: 'deepseek-chat' } }, reason: 'initial' })
+    const upstreamSession = sessionWithDurableContext(64_000, '', undefined, route)
     let upstreamTokens = 56_000
     upstreamCtx.provide('llm', { resolveModelInfo: async () => ({ provider: 'deepseek', id: 'deepseek-chat', name: 'DeepSeek', context: { contextWindow: 128_000 } }) } as never)
     upstreamCtx.provide('tokenMeter', { measure: () => pressureMeasurement(upstreamSession, upstreamTokens) } as never)
 
-    const upstream = new BasicCompactionEngine(upstreamCtx, { auto: true, compactionRetries: 0 })
+    const upstream = new BasicCompactionEngine(upstreamCtx, { auto: true })
     const upstreamCompactRegion = vi.spyOn(upstream, 'compactRegion').mockImplementation(async () => { upstreamTokens = 10_000; return {} as never })
-    installSmallWindowCompaction(upstreamCtx, () => settings, new WeakMap())
+    installSmallWindowCompaction(upstreamCtx, () => settings)
 
     await upstreamCtx.waterfall('agent/pre-step', {
       agent: { ctx: upstreamCtx, session: upstreamSession },

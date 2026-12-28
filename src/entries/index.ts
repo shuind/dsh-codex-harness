@@ -194,14 +194,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     watchConfiguredGptModels(ctx)
     registerCodexActivityProjection(ctx)
     installCodexContextProjection(ctx, codexSettings.current)
-    const lastRequestByAgent = new WeakMap<object, unknown>()
-    installSmallWindowCompaction(ctx, codexSettings.current, lastRequestByAgent)
-    ctx.on('agent/request', async (payload, next) => {
-      const request = await next()
-      const updated = applyCodexRequestSettings(request, codexSettings.current())
-      const agent = (payload as { agent?: unknown } | undefined)?.agent
-      if (agent !== null && typeof agent === 'object') lastRequestByAgent.set(agent, updated)
-      return updated
+    installSmallWindowCompaction(ctx, codexSettings.current)
+    ctx.on('agent/request', async (_payload, next) => {
+      return applyCodexRequestSettings(await next(), codexSettings.current())
     })
     const proModeStore = proModeStoreFor(ctx)
     if (typeof (ctx as unknown as { effect?: unknown }).effect === 'function') {

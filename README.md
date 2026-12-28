@@ -6,11 +6,11 @@
 - 订阅搜索、生图和子代理（`codex_subagent`）能分享给所有模型(deepseek等)用。
 - **快捷控制**：输入框调上下文大小、开 Fast，`/compact` 选远程压缩或模型摘要。
 
-适配 DeepSeek Harness `0.3.0-rc.1`–`0.3.0-rc.5`。
+本仓库的 `0.3.16` 适配 DeepSeek Harness `0.4.0-rc.1`。仍在使用 DSH `0.3.0-rc.1`–`0.3.0-rc.5` 的用户请保留 `0.3.15`。
 
 ## Codex 混合模式
 
-用 `inspect` 一次阅读多个文件区间、检索代码并展开上下文；复杂筛选交给 `run_code`（支持 DSH `0.3.0` `PtcImage` / `PtcInspectableValue`）。局部修改直接用 `apply_patch`，新建或整份重写用 SDK 的 `tools.write`，默认不启用 `edit`。命令走 DSH 原生 `pwsh` / `bash`，后台任务完成后自动唤醒；同步补齐 DSH `0.3.0` 官方预设的交付展示（`present`）、Office 文档工具（`tool-document`）、时间上下文（`time-context`）与按需延迟加载的定时任务（`schedule_*`）。开启 DSH 原生 Computer Use 时，`cua_run_code` 作为直调工具默认走延迟加载（同时隐藏约 3,300 token 的 `computer-use:dsh-cua` 长提示词，调用 `activate_tools` 后同步激活并在压缩冷回收时自动卸载）。见[调用示例](docs/preset-library.md#codex-混合模式)。
+用 `inspect` 一次阅读多个文件区间、检索代码并展开上下文；`grep` 同时支持直调与 `run_code` 内 `tools.grep` 双模调用；复杂筛选交给 `run_code`（支持 DSH 的 `PtcImage` / `PtcInspectableValue`）。局部修改直接用 `apply_patch`，新建或整份重写用 SDK 的 `tools.write`，默认不启用 `edit`。命令走 DSH 原生 `pwsh` / `bash`，后台任务完成后自动唤醒；预设还提供交付展示（`present`）、Office 文档工具（`tool-document`）、时间上下文（`time-context`）与按需延迟加载的定时任务（`schedule_*`）。开启 DSH 原生 Computer Use 时，`cua_run_code` 作为直调工具默认走延迟加载（同时隐藏约 3,300 token 的 `computer-use:dsh-cua` 长提示词，调用 `activate_tools` 后同步激活并在压缩冷回收时自动卸载）。见[调用示例](docs/preset-library.md#codex-混合模式)。
 
 ## Freehand 极简模式
 
@@ -28,11 +28,11 @@
 
 ## 实测记录
 
-在 [AI-All-Round-Bench](https://github.com/Wendystar0628/AI-All-Round-Bench) No.04 上对 `GPT-6.3-Astra` 与 `DeepSeek-V4.1-Flash-1214` 做了多 Harness 对照，完整数据、图表与源码见 [shuind/harness-eval](https://github.com/shuind/harness-eval)：
+选用旧版十项全能 [AI-All-Round-Bench](https://github.com/Wendystar0628/AI-All-Round-Bench)（2026-12-12 榜单）中 `GPT-6.3-Astra` 得分最低的 No.04（单文件 C++ 性能优化），共测 22 轮；目前仅覆盖这一场景，完整数据与源码见 [shuind/harness-eval](https://github.com/shuind/harness-eval)（注：12 月 12 日下午的 Astra 跟晚上开始就不一样，跨时段对比需留意）。
 
-- **`GPT-6.3-Astra`**：会主动使用混合模式的 `run_code` / `inspect`（`bash` 约 35%）；对比 `Codex CLI`（无后台唤醒，约 30% 步数耗在空轮询），混合模式提高了有效吞吐，但锁频下各方案均值接近，单次路线方差更大。
-- **`DeepSeek-V4.1-Flash-1214`**：开放多工具时仍约 98% 只调 `bash`，单文件场景下用 `Freehand` 更省 token。
-- 单文件性能题（`performance`）与日常多文件开发（`work`）侧重点不同，按模型习惯与当前任务切换即可。
+- **Persona 影响比较大；推断来说，Persona 都是对模型的限制**（DeepSeek 去掉 Persona 后无论 `Freehand` 还是 `Hybrid 0.3.14` 都写出了 JIT，挂助手或激励人设反而容易跑偏）。
+- **工具影响其实不大，好用、不拖后腿就行；`Freehand` 理论其实没有优势**（工具其实不占多少注意力，直接提供还是比模型自己搓方便）。
+- **对比 `Codex CLI`，优势是无 Persona、更轻、有后台任务唤醒**（首步 `~2.4K–3.6K` vs `~13.4K` tok，省掉约 30% `write_stdin` 空轮询）。
 
 ## 界面预览
 

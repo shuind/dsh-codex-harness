@@ -193,7 +193,7 @@ describe('Codex Connect delegation and V2 remote compaction parity', () => {
       estimateMessage: () => 50,
     } as never)
 
-    const engine = new CodexCompactionEngine(ctx, { auto: false, compactionRetries: 0 })
+    const engine = new CodexCompactionEngine(ctx, { auto: false })
     const agentObj = { id: session.id, session, status: 'idle', options: { provider: 'openai-codex', model: 'gpt-5.6-luna' } } as Agent
     await runCodexCompactionMode('local', () =>
       engine.compactRegion(session.surface.nodes[0]!, session.surface.nodes[3]!, agentObj, new AbortController().signal))

@@ -17,7 +17,7 @@ describe('Codex client settings', () => {
       async $mount(): Promise<() => Promise<void>> { return async () => {} }
     }
     new RemoteService(ctx)
-    ctx.provide('remote.codexPresetEditor', codexPresetEditor)
+    ctx.provide('remote:codexPresetEditor', codexPresetEditor)
     ctx.provide('commandUi', { decorate: () => () => {} })
     ctx.provide('sessions', { binding: () => undefined })
     ctx.provide('locale', {

@@ -165,11 +165,13 @@ function withDurableContextCapacity(
   }) as LlmService
 }
 
-/**
- * Keep the upstream compaction policy, retention, overflow recovery, and
- * transaction implementation intact. The scoped LLM seam changes only the
- * context metadata returned during a pressure check.
- */
+// DSH reserves a quarter of the free space for estimation error. Its default
+// 16K summary minimum does not fit our 8K headroom on small context windows.
+function summaryMinimum(headroom: number, cap: number): number {
+  return Math.min(16_384, cap, Math.max(1, Math.floor(headroom * 0.75)))
+}
+
+/** Adapt capacity and summary budgets while leaving checkpoint transactions to DSH. */
 export default class CodexCompactionEngine extends BasicCompactionEngine {
   static override inject = BasicCompactionEngine.inject
   static override Config: typeof BasicCompactionEngine.Config = BasicCompactionEngine.Config
@@ -181,10 +183,20 @@ export default class CodexCompactionEngine extends BasicCompactionEngine {
     const activeSession = new AsyncLocalStorage<Session>()
     const llm = ctx.get('llm')
     if (llm === undefined) throw new Error('codex compaction requires ctx.llm')
+    const headroomTokens = config.headroomTokens ?? 8_192
+    const maxTokens = config.maxTokens ?? config.headroomTokens ?? 65_536
     const normalizedConfig = {
       ...config,
-      headroomTokens: config.headroomTokens ?? 8_192,
-      maxTokens: config.maxTokens ?? config.headroomTokens ?? 65_536,
+      headroomTokens,
+      maxTokens,
+      minSummaryTokens: config.minSummaryTokens ?? summaryMinimum(headroomTokens, maxTokens),
+      ...(config.modelPolicies === undefined ? {} : {
+        modelPolicies: config.modelPolicies.map(policy => ({
+          ...policy,
+          minSummaryTokens: policy.minSummaryTokens ?? config.minSummaryTokens
+            ?? summaryMinimum(policy.headroomTokens ?? headroomTokens, policy.maxTokens ?? maxTokens),
+        })),
+      }),
     }
     super(ctx.extend({ llm: withDurableContextCapacity(llm, ctx, activeSession) }), normalizedConfig)
     this.activeSession = activeSession
