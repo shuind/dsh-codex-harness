@@ -1,6 +1,6 @@
 {
   "name": "@shuind/dsh-codex-harness",
-  "version": "0.3.16",
+  "version": "0.3.17",
   "packageManager": "pnpm@9.15.9",
   "description": "Save tokens via deferred tools, hybrid batching, and a zero-prompt Freehand minimal preset (single pwsh/bash shell); customize tools, prompts, and runtime-context muting per preset, with quick context/Fast/compact controls, official OpenAI API Pro mode, and shared Codex Connect search/image/subagents.",
   "type": "module",
@@ -360,6 +360,7 @@
     "@deepseek-ai/dsh-client-ui-session": "0.4.0-rc.1",
     "@deepseek-ai/dsh-client-ui-settings": "0.4.0-rc.1",
     "@deepseek-ai/dsh-client-ui-slots": "0.4.0-rc.1",
+    "@deepseek-ai/dsh-command-goal": "0.4.0-rc.1",
     "@deepseek-ai/dsh-commands": "0.4.0-rc.1",
     "@deepseek-ai/dsh-compaction": "0.4.0-rc.1",
     "@deepseek-ai/dsh-compaction-basic": "0.4.0-rc.1",

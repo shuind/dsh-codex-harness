@@ -4,9 +4,9 @@
 - **预设随便改**：内置 Codex 混合模式与 Freehand 极简模式（零系统提示词 + 极简单壳 `pwsh`/`bash`），任意预设都能逐个启用 / 延迟 / 替换 / 隐藏工具，也能查看全部系统提示词与运行时上下文并逐段编辑或静音。
 - **品尝脱离网页牢笼的 Pro**：官 key 接支持 Pro 的 GPT-5.6–6.2 模型开 `Pro`；搭配 [Codex Connect](https://github.com/shuind/dsh-codex-connect) 让子代理和搜索走订阅（省 API）
 - 订阅搜索、生图和子代理（`codex_subagent`）能分享给所有模型(deepseek等)用。
-- **快捷控制**：输入框调上下文大小、开 Fast，`/compact` 选远程压缩或模型摘要。
+- **快捷控制**：输入框调上下文大小、开 Fast，`/compact` 选远程压缩或模型摘要。混合模式还可用 `/goal` 管理当前会话的长期目标。
 
-本仓库的 `0.3.16` 适配 DeepSeek Harness `0.4.0-rc.1`。仍在使用 DSH `0.3.0-rc.1`–`0.3.0-rc.5` 的用户请保留 `0.3.15`。
+本仓库的 `0.3.17` 适配 DeepSeek Harness `0.4.0-rc.1`。仍在使用 DSH `0.3.0-rc.1`–`0.3.0-rc.5` 的用户请保留 `0.3.15`。
 
 ## Codex 混合模式
 

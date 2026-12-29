@@ -27,12 +27,12 @@ export async function verifyDesktopPreset(runtimePath, definition) {
     ctx.baseUrl = pathToFileURL(runtimePath).href
     const noop = () => () => {}
     const fixtures = {
-      agents: { list: () => [], get: () => undefined, turnBoundaryOf: () => ({ openTurnStartSeq: null, lastTurn: 0 }) }, goals: {},
+      agents: { list: () => [], get: () => undefined, turnBoundaryOf: () => ({ openTurnStartSeq: null, lastTurn: 0 }) },
+      goals: { get: () => undefined },
       web: { searchReady: async () => true, fetchReady: async () => true },
       userQuestions: {}, tokenMeter: {},
       shell: {}, shellEnv: { resolve: () => ({}) }, subprocess: {}, fs: { sandboxMode: 'workspace-write' }, llm: {}, credentials: {}, sessions: { list: () => [] },
       workingDirectory: { defaultDirectory: profileHome, get: () => profileHome },
-      commands: { register: noop },
       subagentModelSelection: { current: () => ({ enabled: false, allowedModels: [] }) },
       jobs: { attachController: noop, events: { subscribe: noop } },
       schedule: { deliveryLimits: () => ({ newSessionIntervalSeconds: 60 }), list: async () => [], get: async () => undefined },
@@ -65,6 +65,7 @@ export async function verifyDesktopPreset(runtimePath, definition) {
     assert.equal(ctx.settings.describe().find(row => row.ns === 'codex').value.fast, true)
     await ctx.plugin((await load('@deepseek-ai/dsh-session-data-persisted')).default).await()
     await ctx.plugin((await load('@deepseek-ai/dsh-session-projection')).default).await()
+    await ctx.plugin((await load('@deepseek-ai/dsh-commands')).default).await()
     await ctx.plugin((await load('@deepseek-ai/dsh-system-prompt')).default, {}).await()
     ctx.systemPrompt.variable('provider', () => 'openai')
     ctx.systemPrompt.variable('model', () => 'gpt-5.4')
@@ -142,6 +143,9 @@ export async function verifyDesktopPreset(runtimePath, definition) {
       probeAgent.ctx = probeAgentScope.ctx
       try {
         await ctx.serial('agent/created', { agent: probeAgent, source: 'startup' })
+        assert.ok(ctx.commands.list(probeAgent).some(command => command.name === 'goal'), 'missing /goal in codex-hybrid')
+        const goal = await ctx.commands.execute(probeAgent, '/goal', [], new AbortController().signal)
+        assert.equal(goal?.result.kind, 'success')
         assert.ok(ctx.tools.get('web_search', probeAgent), 'missing route-ready direct tool web_search on live agent')
         assert.equal(ctx.tools.get('web_fetch', probeAgent), undefined, 'SDK-only tool web_fetch must not be directly callable')
         const agentPrompt = await ctx.systemPrompt.assemble({ scope: probeAgent })
@@ -198,6 +202,7 @@ export async function verifyDesktopPreset(runtimePath, definition) {
       assert.equal(freehandPromptCatalog.sections.some(section => section.name === 'harness:identity'), false)
       const freehandLease = await ctx.agentPresets.acquireScope('freehand')
       try {
+        assert.equal(ctx.commands.find(freehandLease.key, 'goal'), undefined, '/goal leaked into Freehand')
         const freehandPrompt = await ctx.systemPrompt.assemble({ scope: freehandLease.key })
         assert.equal(renderPrompt(freehandPrompt), '')
         assert.deepEqual(freehandPrompt.tools.map(tool => tool.name), [expectedShell])

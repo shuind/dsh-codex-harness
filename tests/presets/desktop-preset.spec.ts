@@ -71,7 +71,7 @@ describe('Desktop Codex hybrid preset', () => {
       .toMatchObject({ section: expect.stringContaining('Make exit_plan_mode the only and final tool call') })
     expect(rows.map(row => row.id)).toEqual(expect.arrayContaining([
       'time-context', 'codex-jobs', 'tool-schedule', 'codex-web-search', 'tool-fs', 'hybrid-executor', 'tool-bash', 'tool-pwsh',
-      'compaction-basic', 'command-compact', 'tool-skill', 'tool-goal', 'tool-subagent',
+      'compaction-basic', 'command-compact', 'tool-skill', 'command-goal', 'tool-goal', 'tool-subagent',
       'tool-subagent-fork', 'tool-subagent-control', 'tool-ask-user', 'tool-todo',
       'present', 'tool-document',
     ]))
