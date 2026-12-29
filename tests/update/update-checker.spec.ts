@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { describe, expect, it, vi } from 'vitest'
 import {
   CODEX_HARNESS_GITHUB_LATEST_RELEASE_URL,
@@ -33,6 +34,17 @@ describe('Codex Harness update checker and store', () => {
     const version = await readCurrentHarnessVersion()
     expect(version).toBeDefined()
     expect(parseHarnessVersion(version!)).toBeDefined()
+  })
+
+  it('advertises only verified DSH releases in the package and update banner', async () => {
+    const { engines, peerDependencies } = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'))
+    expect(formatHarnessDshRange(engines.dsh)).toBe('0.4.0-rc.1–0.4.0-rc.2')
+    expect(satisfiesHarnessDshRange('0.4.0-rc.1', engines.dsh)).toBe(true)
+    expect(satisfiesHarnessDshRange('0.4.0-rc.2', engines.dsh)).toBe(true)
+    expect(satisfiesHarnessDshRange('0.4.0-rc.3', engines.dsh)).toBe(false)
+    for (const [name, range] of Object.entries(peerDependencies)) {
+      if (name.startsWith('@deepseek-ai/dsh-')) expect(range, name).toBe(engines.dsh)
+    }
   })
 
   it('prefers npm dist-tags and falls back to GitHub latest release', async () => {
@@ -105,7 +117,7 @@ describe('Codex Harness update checker and store', () => {
     expect(formatHarnessDshRange('>=0.3.0-rc.1 <=0.3.0-rc.4')).toBe('0.3.0-rc.1–0.3.0-rc.4')
     expect(formatHarnessDshRange('>=0.3.0-rc.4 <=0.3.0-rc.4')).toBe('0.3.0-rc.4')
     expect(formatHarnessDshRange('>=0.3.0 <0.4.0')).toBe('>=0.3.0 <0.4.0')
-    expect(await readInstalledDshVersion()).toBe('0.4.0-rc.1')
+    expect(await readInstalledDshVersion()).toBe('0.4.0-rc.2')
 
     expect(parseHarnessUpdateResult({
       status: 'update-available',

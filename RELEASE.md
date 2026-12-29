@@ -42,8 +42,8 @@ dry-run contains the current `lib/` files, generated `cordis.patch.yml`, preset
 sources, exported locales and icon. The generated patch must declare
 `@deepseek-ai/dsh-agent-preset`; it must not mount the legacy directory installer.
 
-The current build targets Harness `0.4.0-rc.1`. Keep that exact engine
-requirement until another runtime has been verified. Do not publish as part of
+The current build targets Harness `0.4.0-rc.2` and supports `0.4.0-rc.1`.
+Keep the engine and host peer ranges bounded to verified releases. Do not publish as part of
 an ordinary adaptation task unless the user explicitly requests publishing.
 
 ## Authentication

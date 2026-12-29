@@ -1,6 +1,6 @@
 # 预设与提示词
 
-适用于插件 `0.3.17` 和 DeepSeek Harness `0.4.0-rc.1`。此版混合预设不再加载宿主已移除的 `workflow` 与 `ralph`。
+适用于插件 `0.3.18` 和 DeepSeek Harness `0.4.0-rc.1`–`0.4.0-rc.2`。混合预设不加载宿主已移除的 `workflow` 与 `ralph`。
 
 ## 当前入口
 
