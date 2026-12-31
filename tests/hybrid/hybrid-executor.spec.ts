@@ -1,10 +1,14 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import * as FsTools from '@deepseek-ai/dsh-tool-fs'
 import * as SearchTools from '@deepseek-ai/dsh-tool-fs-search'
+import * as BashTools from '@deepseek-ai/dsh-tool-bash'
+import * as PwshTools from '@deepseek-ai/dsh-tool-pwsh'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
+import PwshLocalExecutor from '@deepseek-ai/dsh-pwsh-local'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
@@ -22,6 +26,10 @@ import ToolsService, { defineTool, projectToolSchema } from '@deepseek-ai/dsh-to
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import CodexHybridExecutorPlugin, { compactPresentGuide } from '../../src/entries/hybrid-executor.ts'
 import { renderHybridToolsSdk } from '../../src/hybrid/hybrid-sdk.ts'
+import { desktopMinimalPtcPreset } from '../../src/presets/desktop-preset.ts'
+import { CODEX_SETTINGS_ENTRY } from '../../src/contracts/settings.ts'
+import { registerPatchTool } from '../../src/tools/patch-tool.ts'
+import { ControlledShell } from '../fixtures/tool-execution-fixture.ts'
 import { createLiveSession, mountSessionServices, publishAgent } from '../fixtures/session-helper.ts'
 
 const contexts: Context[] = []
@@ -198,6 +206,65 @@ async function setupHybrid(config: Parameters<typeof CodexHybridExecutorPlugin.a
 }
 
 describe('CodexHybridExecutor', () => {
+  it.each(['bash', 'pwsh'])('routes %s, patch and next-step activation exclusively through the minimal PTC SDK', async shell => {
+    const cwd = await mkdtemp(join(tmpdir(), 'minimal-ptc-'))
+    try {
+      const preset = desktopMinimalPtcPreset(fileURLToPath(new URL('../../presets/minimal-ptc/', import.meta.url)))
+      const config = preset.plugins.find(row => row.id === 'hybrid-executor')!.config
+      if (!config || Array.isArray(config)) throw new Error('missing PTC config')
+      const h = await setupHybrid(config, cwd)
+      await h.ctx.plugin(LocalFileSystem, { cwd })
+      const realPwsh = shell === 'pwsh' && process.platform === 'win32'
+      if (realPwsh) {
+        await h.ctx.plugin(LocalSubprocessRuntime)
+        await h.ctx.plugin(PwshLocalExecutor, { cwd })
+      } else {
+        await h.ctx.plugin(ControlledShell, { cwd })
+      }
+      h.ctx.provide('shellEnv', { collect: () => ({}) } as never)
+      await h.preset.ctx.plugin(shell === 'pwsh' ? PwshTools : BashTools, {})
+      await h.preset.ctx.plugin(FsTools, { read: true, write: true, edit: false, applyPatch: false, readImage: false })
+      await h.preset.ctx.plugin({
+        name: 'ptc-test-patch', inject: ['fs', 'tools'],
+        apply(ctx: Context) { registerPatchTool(ctx, () => CODEX_SETTINGS_ENTRY) },
+      })
+      h.preset.ctx.get('tools')!.register(defineTool({
+        name: 'get_goal', description: 'Test deferred goal', parameters: {},
+        output: { schema: { type: 'string' }, render: () => [] }, execute: async () => 'goal read',
+      }))
+      const agent = await h.spawnAgent()
+      const step = async () => {
+        const toolStep = ToolStep.capture(h.ctx.tools, agent)
+        const assembled = await h.ctx.systemPrompt.assemble({ scope: agent, agent, toolStep })
+        expect(assembled.tools.map(tool => tool.name)).toEqual(['run_code'])
+        expect(assembled.sections.some(section => section.name === 'tools:hybrid')).toBe(false)
+        return assembled.sections.find(section => section.name === 'tools:sdk')!.text
+      }
+      const sdk = await step()
+      expect(sdk).toContain('## PTC SDK')
+      expect(sdk).toContain(`${shell}(args:`)
+      expect(sdk).toContain('apply_patch(args: {input:string})')
+      expect(sdk).not.toContain('get_goal(args:')
+      const rejected = await h.runBatch(agent, [shell, 'apply_patch', 'activate_tools'].map(name => ({ name, args: {} })))
+      for (const { result } of rejected.results) expect(result.error?.info?.code).toBe('UNKNOWN_TOOL')
+      const run = async (code: string) => (await h.runBatch(agent, [{ name: 'run_code', args: { code } }])).results[0]!.result
+      const patch = '*** Begin Patch\n*** Add File: check.txt\n+ok\n*** End Patch'
+      const executed = await run([
+        `const proc = await tools.${shell}({description:'Check the shell via SDK', command:'echo ok'})`,
+        `await tools.apply_patch({input:${JSON.stringify(patch)}})`,
+        `const file = await tools.read({file_path:'check.txt'})`,
+        `const active = await tools.activate_tools({names:['get_goal']})`,
+        `return [proc.exitCode, proc.stdout.text.trim(), file.lines[0].text, active.activated, typeof tools.get_goal]`,
+      ].join('\n'))
+      expect(executed).toMatchObject({ isError: false, value: { result: [0, realPwsh ? 'ok' : 'finished', 'ok', ['get_goal'], 'undefined'] } })
+      expect((await readFile(join(cwd, 'check.txt'), 'utf8')).trim()).toBe('ok')
+      expect(await step()).toContain('get_goal(args:')
+      expect(await run('return await tools.get_goal({})')).toMatchObject({ isError: false, value: { result: 'goal read' } })
+    } finally {
+      await rm(cwd, { recursive: true, force: true })
+    }
+  }, 25_000)
+
   it('partitions direct wire tools and tools:sdk cleanly and preserves explicit deferLoading', async () => {
     const h = await setupHybrid()
     h.registerStandardTools(h.preset.ctx)

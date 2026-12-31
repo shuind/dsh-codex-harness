@@ -321,7 +321,7 @@ async function previewWithOverlay(
           name: 'codex:deferred-tools',
           order: 1018,
           interpolate: false,
-          text: buildDeferredToolsGuidance(allDeferred),
+          text: buildDeferredToolsGuidance(allDeferred, previewTools.get('activate_tools', previewKey) === undefined),
         })
         overlaySections.add('codex:deferred-tools')
       }

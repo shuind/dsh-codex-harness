@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.20 (2026-12-31)
+
+- 新增独立预设 **极简 PTC 模式**（`minimal-ptc`），面向 DeepSeek，不绑定模型。外层只声明 `run_code`，Shell、补丁、检索和工具激活均走 SDK，不加载默认 Codex 操作提示词。
+- 提供单入口调用指引和紧凑 SDK 签名。延迟工具在下一步加入 SDK，不增加直调入口。保留宿主 REPL、权限检查、后台唤醒、`/goal` 和压缩。原有混合、Freehand 预设及默认选择不变。
+
 ## 0.3.19 (2026-12-31)
 
 - 修复混合模式 `run_code` 在非 `function-body`（REPL）运行时下执行 `await Promise.all([...inspect(...)])` 返回 `[undefined, ...]` 时触发 `invalid-output: program completion must be lossless JSON` 的问题（改为设置 `discardCompletion: true`）。

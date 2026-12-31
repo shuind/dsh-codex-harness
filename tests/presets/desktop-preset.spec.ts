@@ -6,12 +6,14 @@ import {
   desktopCodexHybridPreset,
   desktopCodexPreset,
   desktopFreehandPreset,
+  desktopMinimalPtcPreset,
   type DesktopPresetRow,
 } from '../../src/presets/desktop-preset.ts'
 import { verifyDesktopPreset } from './desktop-preset.runtime.mjs'
 
 const hybridSource = fileURLToPath(new URL('../../presets/codex-hybrid/', import.meta.url))
 const freehandSource = fileURLToPath(new URL('../../presets/freehand/', import.meta.url))
+const ptcSource = fileURLToPath(new URL('../../presets/minimal-ptc/', import.meta.url))
 const runtime = new URL('../../package.json', import.meta.url)
 const stagedPlugin = new URL('../../lib/index.js', import.meta.url)
 
@@ -97,7 +99,7 @@ describe('Desktop Codex hybrid preset', () => {
     expect(rows.find(row => row.id === 'tool-pwsh')).toBeUndefined()
   })
 
-  it('publishes preset-codex-hybrid and preset-freehand in cordis.patch.yml without codex-collaboration', () => {
+  it('publishes all three independent presets in cordis.patch.yml without codex-collaboration', () => {
     const rows = parse(readFileSync(new URL('../../cordis.patch.yml', import.meta.url), 'utf8'))[0].insert
     expect(rows.find((row: { id: string }) => row.id === 'preset-codex-collaboration')).toBeUndefined()
     const declaration = rows.find((row: { id: string }) => row.id === 'preset-codex-hybrid')
@@ -106,6 +108,17 @@ describe('Desktop Codex hybrid preset', () => {
     const freehandDeclaration = rows.find((row: { id: string }) => row.id === 'preset-freehand')
     expect(freehandDeclaration.name).toBe('@deepseek-ai/dsh-agent-preset')
     expect(freehandDeclaration.config).toEqual(desktopFreehandPreset(freehandSource))
+    const ptc = rows.find((row: { id: string }) => row.id === 'preset-minimal-ptc')
+    expect(ptc.name).toBe('@deepseek-ai/dsh-agent-preset')
+    expect(ptc.config).toEqual(desktopMinimalPtcPreset(ptcSource))
+    expect(ptc.config).toMatchObject({ id: 'minimal-ptc', name: '极简 PTC 模式', order: 7 })
+    const ptcPlugins = flatten(ptc.config.plugins)
+    expect(ptcPlugins.find(row => row.id === 'codex-tools')?.config).toMatchObject({
+      globalEnhancements: false, codexCore: true, promptEnabled: false,
+    })
+    expect(ptcPlugins.find(row => row.id === 'hybrid-executor')?.config).toMatchObject({
+      directTools: [], dualTools: [], enableInspect: false, compactSdk: true, maxRunCodeOutputChars: 16000,
+    })
     expect(rows.some((row: { name: string }) => row.name.endsWith('/installer'))).toBe(false)
     const plugins = flatten(declaration.config.plugins)
     expect(plugins.find(row => row.id === 'tool-subagent')?.config).toEqual({
@@ -116,7 +129,7 @@ describe('Desktop Codex hybrid preset', () => {
     expect(JSON.stringify(plugins)).not.toMatch(/modelSelectionSettings|backgroundMode/)
   })
 
-  it.skipIf(!existsSync(runtime) || !existsSync(stagedPlugin))('mounts the built hybrid preset declaration in the current Harness registry and Loader', async () => {
+  it.skipIf(!existsSync(runtime) || !existsSync(stagedPlugin))('mounts all built presets in the current Harness registry and Loader', async () => {
     await verifyDesktopPreset(fileURLToPath(runtime), desktopCodexHybridPreset(hybridSource))
   }, 35000)
 })

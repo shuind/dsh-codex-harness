@@ -237,10 +237,12 @@ const DEFERRED_TOOL_PROMPT_SECTIONS: ReadonlyArray<readonly [section: string, to
 ]
 
 /** Deterministic catalog guidance naming every deferred tool for `activate_tools`. */
-export function buildDeferredToolsGuidance(definitions: readonly DeferredToolDescriptor[]): string {
+export function buildDeferredToolsGuidance(definitions: readonly DeferredToolDescriptor[], viaSdk = false): string {
   const sorted = [...definitions].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
   const lines = [
-    `Deferred tools (call \`${ACTIVATE_TOOLS_NAME}\` by exact name; usable next step):`,
+    viaSdk
+      ? `Deferred tools (in \`run_code\`: \`await tools.${ACTIVATE_TOOLS_NAME}({names:[...]})\`; usable next step):`
+      : `Deferred tools (call \`${ACTIVATE_TOOLS_NAME}\` by exact name; usable next step):`,
     ...sorted.map(def => `- \`${def.name}\`: ${summarizeToolDescription(def.description)}`),
   ]
   return lines.join('\n')
@@ -442,7 +444,7 @@ export function* yieldDeferredToolsOverlay(
     name: 'codex:deferred-tools',
     order: 1018,
     interpolate: false,
-    text: buildDeferredToolsGuidance(allDescriptors),
+    text: buildDeferredToolsGuidance(allDescriptors, tools.get(ACTIVATE_TOOLS_NAME, agent) === undefined),
   })
   const deferredCuaNames = allDescriptors.map(item => item.name).filter(name => CUA_TOOL_NAMES.has(name))
   if (agent !== undefined && deferredCuaNames.length > 0) {

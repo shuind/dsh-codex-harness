@@ -1,8 +1,8 @@
 {
   "name": "@shuind/dsh-codex-harness",
-  "version": "0.3.19",
+  "version": "0.3.20",
   "packageManager": "pnpm@9.15.9",
-  "description": "Save tokens via deferred tools, hybrid batching, and a zero-prompt Freehand minimal preset (single pwsh/bash shell); customize tools, prompts, and runtime-context muting per preset, with quick context/Fast/compact controls, official OpenAI API Pro mode, and shared Codex Connect search/image/subagents.",
+  "description": "Codex Hybrid, Minimal PTC (run_code only) and Freehand (single shell) presets with deferred tools, compact SDK bindings, per-preset tool and prompt controls, quick context/Fast/compact controls, official OpenAI API Pro mode and shared Codex Connect search/image/subagents.",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/types/entries/index.d.ts",
@@ -73,6 +73,7 @@
     "tsdown.config.ts",
     "cordis.patch.yml",
     "presets/codex-hybrid",
+    "presets/minimal-ptc",
     "presets/freehand",
     "locale/*.json",
     "locale/tool-policy/*.json",

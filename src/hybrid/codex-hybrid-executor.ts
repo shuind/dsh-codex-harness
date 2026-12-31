@@ -331,17 +331,26 @@ export class CodexHybridExecutor implements ToolRegistry {
   /** Mount this hybrid registry as the scope's root and register its prompt sections. */
   mountRoot(): () => void {
     const ctx = this.ctx
+    const sdkOnly = this.directTools.size === 0
     const dispose = ctx.effect(function* (this: CodexHybridExecutor) {
       yield ctx.tools.setRoot(this)
       const ownerScope = scopeOf(ctx)
       if (ownerScope !== undefined) yield markFilterAwareRootScope(ownerScope)
       yield ctx.systemPrompt.section({
-        name: 'tools:hybrid',
+        name: sdkOnly ? 'tools:ptc' : 'tools:hybrid',
         order: ctx.systemPrompt.getSectionOrder('PTC_ONLY'),
         interpolate: false,
         text: context => {
           if (!this.declaredBy(context.toolStep)) return ''
           const visible = this.registeredTools(context.scope)
+          if (sdkOnly) {
+            const names = new Set(visible.map(tool => tool.name))
+            return [
+              'Only call `run_code`. Use the SDK below, not raw shell commands.',
+              names.has('apply_patch') && 'Edit via `tools.apply_patch`.',
+              names.has('write') && 'Read before overwriting with `tools.write`; report only path/operation.',
+            ].filter(Boolean).join(' ')
+          }
           return this.config.compactSdk ? this.hybridGuidance(visible) : HYBRID_INSTRUCTION
         },
       })
@@ -414,6 +423,7 @@ export class CodexHybridExecutor implements ToolRegistry {
       runtime.language,
       resolveProgramFormat(runtime),
       this.config.compactSdk,
+      this.directTools.size === 0,
     )
   }
 

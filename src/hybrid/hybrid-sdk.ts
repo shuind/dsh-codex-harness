@@ -148,7 +148,7 @@ function safePyIdentifier(name: string): string {
   return /^[A-Za-z_][A-Za-z0-9_]*$/u.test(name) ? name : `tool_${name.replace(/[^A-Za-z0-9_]+/gu, '_')}`
 }
 
-function renderPythonSdk(sorted: readonly HybridToolSdkSchema[], programFormat: PtcProgramFormat): string {
+function renderPythonSdk(sorted: readonly HybridToolSdkSchema[], programFormat: PtcProgramFormat, sdkOnly: boolean): string {
   const methods = sorted.map((schema) => {
     let returnType = 'Any'
     try {
@@ -168,9 +168,10 @@ function renderPythonSdk(sorted: readonly HybridToolSdkSchema[], programFormat: 
     ? 'Print results cleanly with `print(...)` or `return`.'
     : 'Emit only concise summaries for the conversation.'
   return [
-    '## Hybrid SDK bindings (`run_code`)',
+    sdkOnly ? '## PTC SDK (`run_code`)' : '## Hybrid SDK bindings (`run_code`)',
     '',
-    'Invoke the SDK tools below only inside `run_code` via `await tools.<name>(args)`. Direct wire tools must still be called directly, not through `tools`.',
+    'Invoke the SDK tools below only inside `run_code` via `await tools.<name>(args)`.'
+      + (sdkOnly ? '' : ' Direct wire tools must still be called directly, not through `tools`.'),
     `Batch independent read/search calls with \`asyncio.gather\`. ${outputRule}`,
     '',
     '```python',
@@ -223,6 +224,20 @@ function compactHint(schema: HybridToolSdkSchema): string | undefined {
     )
   }
   switch (signature) {
+    case 'activate_tools(names)':
+      return hint('Activate deferred tools by name for the next step.', 'Activate 1–32 exact names for the next step.')
+    case 'ask_user_question(questions)':
+      return hint('Ask the user a concise question when you need confirmation',
+        'Ask for needed choices or missing information. Put recommended option first. Empty selected and no custom = skipped; continue without asking again, never infer permission.')
+    case 'present(files)':
+      return hint('Declare existing files as final deliverables for the user.',
+        'Show 1–4 existing deliverables after this turn (not copied). Prefer inline answers when sufficient; link files for earlier review.')
+    case 'skill(name)':
+      return hint('Load the full instructions for a skill.', 'Load by exact name before acting on a named or clearly matching skill.')
+    case 'update_plan(explanation,plan)':
+      return hint('Updates the task plan.', 'Update the plan; at most one in_progress step.')
+    case 'web_search(queries)':
+      return hint('Search the web for current information.', 'Search 1–10 queries, merged results.')
     case 'apply_patch(input)':
       return hint(
         'Edits files using Codex patch syntax',
@@ -312,7 +327,7 @@ function sharedJobType(sorted: readonly HybridToolSdkSchema[]) {
 
 const JSON_TYPE = 'type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }'
 
-function renderCompactSdk(sorted: readonly HybridToolSdkSchema[], format: PtcProgramFormat): string {
+function renderCompactSdk(sorted: readonly HybridToolSdkSchema[], format: PtcProgramFormat, sdkOnly: boolean): string {
   const job = sharedJobType(sorted)
   const options = { compact: true, ...(job && { aliases: job.aliases }) }
   const methods = sorted.map(schema => {
@@ -329,7 +344,7 @@ function renderCompactSdk(sorted: readonly HybridToolSdkSchema[], format: PtcPro
     'declare const tools: {', ...methods, '}',
   ].join('\n')
   return [
-    '## Hybrid SDK (`run_code`)',
+    sdkOnly ? '## PTC SDK (`run_code`)' : '## Hybrid SDK (`run_code`)',
     'Call inside `run_code` via `await tools.<name>(args)` (`{}` if empty). Batch reads with `Promise.all`. Failures throw ToolCallError (toolName, message).',
     format === 'function-body'
       ? 'Return or log only needed output.'
@@ -347,8 +362,10 @@ export function renderHybridToolsSdk(
   language: 'typescript' | 'python' = 'typescript',
   programFormat: PtcProgramFormat = 'function-body',
   compact = false,
+  sdkOnly = false,
 ): string {
   if (schemas.length === 0) {
+    if (sdkOnly) return 'No SDK tools are active in this step.'
     return [
       '## Hybrid SDK bindings (`run_code`)',
       '',
@@ -356,8 +373,8 @@ export function renderHybridToolsSdk(
     ].join('\n')
   }
   const sorted = [...schemas].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-  if (language === 'python') return renderPythonSdk(sorted, programFormat)
-  if (compact) return renderCompactSdk(sorted, programFormat)
+  if (language === 'python') return renderPythonSdk(sorted, programFormat, sdkOnly)
+  if (compact) return renderCompactSdk(sorted, programFormat, sdkOnly)
 
   const programDescription = programFormat === 'function-body'
     ? 'the body of an async TypeScript function (erasable syntax only; top-level `await` and `return` work)'
@@ -383,9 +400,11 @@ export function renderHybridToolsSdk(
   ].join('\n\n')
 
   return [
-    '## Hybrid SDK bindings (`run_code`)',
+    sdkOnly ? '## PTC SDK (`run_code`)' : '## Hybrid SDK bindings (`run_code`)',
     '',
-    `\`run_code\` executes ${programDescription}. Direct wire tools are NOT available on \`tools\` unless explicitly configured — call those directly. Call every SDK tool below only inside \`run_code\`:`,
+    `\`run_code\` executes ${programDescription}.`
+      + (sdkOnly ? '' : ' Direct wire tools are NOT available on `tools` unless explicitly configured — call those directly.')
+      + ' Call every SDK tool below only inside `run_code`:',
     '',
     '- Call tools as `await tools.name(args)` (quoted for exotic names: `tools["my-tool"](args)`). Each resolves to its typed canonical JSON value; arguments must be lossless JSON.',
     '- A failed tool call rejects with `ToolCallError` (carrying `.toolName` and `.message`); handle errors with `try/catch`.',

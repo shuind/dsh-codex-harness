@@ -1,6 +1,6 @@
 # 预设与提示词
 
-适用于插件 `0.3.19` 和 DeepSeek Harness `0.4.0-rc.1`–`0.4.0-rc.2`。混合预设不加载宿主已移除的 `workflow` 与 `ralph`。
+适用于插件 `0.3.20` 和 DeepSeek Harness `0.4.0-rc.1`–`0.4.0-rc.2`。混合预设不加载宿主已移除的 `workflow` 与 `ralph`。
 
 ## 当前入口
 
@@ -38,6 +38,19 @@ return { path, operation }
 
 `write` 沿用 DSH 原生文件工具的权限、写入检查和审批，默认不注册 `edit`。`inspect` 与精简 TypeScript SDK 声明由本预设的 `enableInspect`、`compactSdk` 开启；独立使用混合执行器时两项默认关闭。预设还包括 DSH 原生组件（`time-context`、`present`、`tool-document`、`tool-schedule`），并将 `cua_run_code` 与 `schedule_*` 纳入默认延迟集合。开启 DSH Computer Use 时，`cua_run_code` 直调可用且默认延迟（同步延迟 `computer-use:dsh-cua` 长提示词），而 Freehand 默认屏蔽 `cua_run_code` 并支持在预设方案中按需开启。
 
+## 极简 PTC 模式
+
+会话预设 `minimal-ptc` 适合希望所有工具都通过代码调用的模型。仅 `run_code` 可直接调用。原有的 `grep`、`apply_patch`、`bash`（Windows 上为 `pwsh`）等均进入 SDK。没有独立的 `inspect` 工具；在 TypeScript REPL 中，`inspect(...)` 是展示结果的函数。例如：
+
+```ts
+const hits = await tools.grep({ pattern: 'resolveProgramFormat', path: 'src' })
+inspect(hits.matches.slice(0, 5))
+```
+
+`/goal` 仍可由用户直接输入。模型需要延迟工具时，在 `run_code` 内调用 `await tools.activate_tools({ names: ['get_goal'] })`，**下一个模型步骤**才可用 `inspect(await tools.get_goal({}))`。激活只增加 SDK 方法，不增加外层工具。使用函数体运行时时，用 `return` 返回结果；REPL 下不要使用顶层 `return`。
+
+该模式关闭默认 Codex 操作提示词，保留项目指引、运行时上下文、压缩和权限检查。它与混合模式使用独立的预设配置，切换模型不会自动切换预设。
+
 ## 原始定义只读，提示词覆盖可编辑
 
 当前 `agentPresets` 服务提供声明列表和 YAML 查看，不提供目录路径、复制或删除接口。因此，本插件不把原生预设伪装成可写源文件，也不为只读声明提供假保存或复制操作。
@@ -54,7 +67,8 @@ return { path, operation }
 
 - [原始组合](../presets/codex-hybrid/agent.cordis.yml) 保存 **Codex 混合模式** 预设的工具、延迟加载与提示词配置。
 - [适配器](../src/presets/desktop-preset.ts) 转换旧工作流名称、子代理配置，并移除已退役的 `list-agents` 子路径；不会执行 YAML 中的 `!!js`。
-- [生成脚本](../scripts/build-preset.mjs) 在构建时产生 [bundle patch](../cordis.patch.yml)，其中的普通声明行 id 为 `preset-codex-hybrid`，会话预设 id 为 `codex-hybrid`。
+- [极简 PTC 元数据](../presets/minimal-ptc/preset.yml) 与混合模式共用工具组合，适配器为它单独设置工具路由、延迟列表与提示词开关。
+- [生成脚本](../scripts/build-preset.mjs) 在构建时产生 [bundle patch](../cordis.patch.yml)，声明行 `preset-codex-hybrid`、`preset-freehand`、`preset-minimal-ptc` 分别对应会话预设 `codex-hybrid`、`freehand`、`minimal-ptc`。
 
 不要手动修改生成的 patch，也不要直接改安装目录或 profile。通过 bundle 覆盖声明时，`config` 是完整替换，必须保留所需的 `id`、名称、说明及完整 `plugins` 列表。服务提供者和消费者的隔离组应保持完整。
 

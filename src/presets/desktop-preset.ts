@@ -32,9 +32,9 @@ function readYaml(path: string): unknown {
 }
 
 /** Convert the legacy file composition to Harness 0.2.2's declarative preset APIs. */
-export function desktopCodexPreset(sourceDirectory: string, id = 'codex-hybrid'): DesktopPresetDefinition {
+export function desktopCodexPreset(sourceDirectory: string, id = 'codex-hybrid', pluginsDirectory = sourceDirectory): DesktopPresetDefinition {
   const metadata = readYaml(join(sourceDirectory, 'preset.yml')) as Omit<DesktopPresetDefinition, 'id' | 'plugins'>
-  const plugins = readYaml(join(sourceDirectory, 'agent.cordis.yml')) as DesktopPresetRow[]
+  const plugins = readYaml(join(pluginsDirectory, 'agent.cordis.yml')) as DesktopPresetRow[]
   function adapt(rows: DesktopPresetRow[]): DesktopPresetRow[] {
     // Child discovery now belongs to the control plugin's root export.
     return rows.filter(row => row.name !== '@deepseek-ai/dsh-tool-subagent-control/list-agents').map(row => {
@@ -54,6 +54,24 @@ export function desktopCodexPreset(sourceDirectory: string, id = 'codex-hybrid')
 /** Build the experimental asymmetric hybrid Codex preset declaration. */
 export function desktopCodexHybridPreset(sourceDirectory: string): DesktopPresetDefinition {
   return desktopCodexPreset(sourceDirectory, 'codex-hybrid')
+}
+
+/** Use the same tool implementations and safety policies, in a separate preset scope. */
+export function desktopMinimalPtcPreset(sourceDirectory: string): DesktopPresetDefinition {
+  const preset = desktopCodexPreset(sourceDirectory, 'minimal-ptc', join(sourceDirectory, '..', 'codex-hybrid'))
+  const configFor = (id: string) => {
+    const config = preset.plugins.find(row => row.id === id)?.config
+    if (!config || Array.isArray(config)) throw new Error(`minimal-ptc: missing ${id} config`)
+    return config
+  }
+  configFor('codex-tools').promptEnabled = false
+  const executor = configFor('hybrid-executor')
+  executor.enableInspect = false
+  executor.directTools = []
+  executor.dualTools = []
+  if (!Array.isArray(executor.deferredTools)) throw new Error('minimal-ptc: missing deferred tool list')
+  executor.deferredTools.push('document_convert', 'document_recalculate', 'document_render')
+  return preset
 }
 
 /** Build the zero-prompt single-shell Freehand preset declaration. */

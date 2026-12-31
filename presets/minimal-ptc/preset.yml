@@ -1,0 +1,3 @@
+name: 极简 PTC 模式
+description: 只用 run_code 一个入口，Shell、文件、补丁等工具全部通过紧凑 SDK 调用。适合 DeepSeek，不限模型。
+order: 7

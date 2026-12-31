@@ -36,7 +36,7 @@ export async function verifyDesktopPreset(runtimePath, definition) {
       subagentModelSelection: { current: () => ({ enabled: false, allowedModels: [] }) },
       jobs: { attachController: noop, events: { subscribe: noop } },
       schedule: { deliveryLimits: () => ({ newSessionIntervalSeconds: 60 }), list: async () => [], get: async () => undefined },
-      subagents: { getProvider: () => undefined, resolveMaxDepth: () => undefined },
+      subagents: { getProvider: () => undefined, resolveMaxDepth: () => undefined, namesOf: () => ({ self: 'lead' }) },
       ptcRuntime: { language: 'typescript' }, sandboxPolicy: {},
       skills: { registerProvider: noop },
     }
@@ -81,16 +81,17 @@ export async function verifyDesktopPreset(runtimePath, definition) {
     await hybridOwner.await()
     const freehandOwner = loader.resolve('preset-freehand').fiber
     await freehandOwner.await()
+    const ptcOwner = loader.resolve('preset-minimal-ptc').fiber
+    await ptcOwner.await()
     const rows = await ctx.agentPresets.list()
-    assert.equal(rows.length, 2)
-    assert.deepEqual(rows.map(row => row.id), ['codex-hybrid', 'freehand'])
+    assert.deepEqual(rows.map(row => row.id), ['codex-hybrid', 'freehand', 'minimal-ptc'])
     assert.deepEqual(rows.filter(row => row.broken !== undefined), [])
-    assert.equal(ctx.agentPresets.inspectCompositions().length, 2)
+    assert.equal(ctx.agentPresets.inspectCompositions().length, 3)
     await loader.resolve('codex-client').fiber.await()
     const editor = ctx.get('codexPresetEditor')
     assert.ok(editor)
     const catalog = await editor.catalog()
-    assert.equal(catalog.presets.length, 2)
+    assert.equal(catalog.presets.length, 3)
     assert.ok(catalog.presets.some(row => row.id === 'codex-hybrid' && row.isDefault))
     assert.ok(catalog.presets.some(row => row.id === 'freehand'))
     const hybridTools = await editor.tools('codex-hybrid')
@@ -188,11 +189,48 @@ export async function verifyDesktopPreset(runtimePath, definition) {
       assert.match(sdkSection.text, /10000–3600000 ms, default 30000/)
       assert.match(sdkSection.text, /inactive does not imply completion/)
       const { getEncoding } = await import('js-tiktoken')
-      const sdkTokens = getEncoding('o200k_base').encode(sdkSection.text).length
+      const encoding = getEncoding('o200k_base')
+      const sdkTokens = encoding.encode(sdkSection.text).length
       assert.ok(sdkTokens <= 850, `default hybrid SDK reached ${sdkTokens} tokens`)
       const hybridPromptCatalog = await editor.prompts('codex-hybrid')
       assert.ok(hybridPromptCatalog.sections.some(section => section.name === 'codex:deferred-tools' && section.source === 'overlay'))
       assert.ok(hybridPromptCatalog.sections.some(section => section.name === 'plan:policy' && section.kind === 'conditional'))
+      const ptcTools = await editor.tools('minimal-ptc')
+      assert.ok(ptcTools.tools.some(row => row.name === 'apply_patch'))
+      assert.ok(!ptcTools.tools.some(row => row.name === 'inspect'))
+      const ptcPreview = await editor.prompts('minimal-ptc')
+      assert.match(ptcPreview.sections.find(section => section.name === 'codex:deferred-tools').text, /await tools\.activate_tools/)
+      const ptcLease = await ctx.agentPresets.acquireScope('minimal-ptc')
+      try {
+        const data = await ctx.get('sessionData').create(SessionId('probe-ptc'), { meta: { agentPreset: 'minimal-ptc' } })
+        const session = Session.fromData(data, { mode: 'create' })
+        const agent = { id: session.id, session, status: 'idle', model: { current: () => ({ provider: 'deepseek', model: 'deepseek-chat' }) } }
+        const agentScope = createScope(ctx, agent, { parent: ptcLease.key })
+        agent.ctx = agentScope.ctx
+        try {
+          await ctx.serial('agent/created', { agent, source: 'startup' })
+          assert.ok(ctx.commands.list(agent).some(command => command.name === 'goal'))
+          const { ToolStep } = await load('@deepseek-ai/dsh-tools/pipeline')
+          const step = ToolStep.capture(ctx.tools, agent)
+          const ptc = await ctx.systemPrompt.assemble({ scope: agent, agent, toolStep: step })
+          assert.deepEqual(ptc.tools.map(tool => tool.name), ['run_code'])
+          assert.deepEqual(step.declarations.map(tool => tool.name), ['run_code'])
+          const rendered = renderPrompt(ptc)
+          assert.doesNotMatch(rendered, /No restrictions\.|Hybrid SDK|Call wire tools|Dual tools/)
+          assert.match(rendered, /await tools\.activate_tools/)
+          const sdk = ptc.sections.find(section => section.name === 'tools:sdk').text
+          const ptcTokens = encoding.encode(sdk).length
+          assert.ok(ptcTokens <= 1650, `default PTC SDK reached ${ptcTokens} tokens`)
+          for (const name of [expectedShell, 'apply_patch', 'grep', 'glob', 'read', 'write', 'activate_tools', 'job_output', 'web_search']) {
+            assert.ok(sdk.includes(`${name}(args:`), `missing ${name} in PTC SDK`)
+          }
+          assert.doesNotMatch(sdk, /\b(inspect|run_code|create_goal|schedule_create|document_render|todo_write)\(args:/)
+        } finally {
+          await agentScope.dispose()
+        }
+      } finally {
+        await ptcLease[Symbol.asyncDispose]()
+      }
       const freehandTools = await editor.tools('freehand')
       assert.deepEqual(freehandTools.tools.filter(row => !row.defaultHidden).map(row => row.name), [expectedShell])
       const freehandPromptCatalog = await editor.prompts('freehand')
@@ -217,6 +255,7 @@ export async function verifyDesktopPreset(runtimePath, definition) {
       assert.ok(hybridInventory.rows.some(row => row.entryId.endsWith('tool-subagent-codex') && !row.enabled))
       await hybridOwner.dispose()
       await freehandOwner.dispose()
+      await ptcOwner.dispose()
       assert.deepEqual(await ctx.agentPresets.list(), [])
       assert.equal(ctx.agentPresets.inspectCompositions().length, 1, 'a retained scope survives declaration disposal')
     } finally {
