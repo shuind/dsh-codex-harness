@@ -10,6 +10,7 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { AttachmentId } from '@deepseek-ai/dsh-attachment'
+import { ESCALATION_SCHEMA_FIELDS } from '@deepseek-ai/dsh-sandbox'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
 import { createAssistantMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { PtcImage, PtcInspectableValue } from '@deepseek-ai/dsh-ptc-runtime'
@@ -1264,5 +1265,172 @@ describe('CodexHybridExecutor', () => {
     const nestedSdkText = nestedSdkErr.results[0]!.result.error?.message ?? ''
     expect(nestedSdkText).toContain('String.raw')
     expect(nestedSdkText).not.toContain('direct `grep`')
+  })
+
+  it('allows omitting run_code description and falls back to default UI title', async () => {
+    const h = await setupHybrid({ compactSdk: true })
+    h.registerStandardTools(h.preset.ctx)
+    const agent = await h.spawnAgent()
+    const runCode = agent.ctx.get('tools')!.get('run_code', agent)!
+    const required = (runCode.parameters as { required?: string[] }).required ?? []
+    expect(required).toEqual(['code'])
+    expect(runCode.presentCall?.({ code: 'return 1' } as never)).toMatchObject({ title: 'Run code' })
+    expect(runCode.presentCall?.({ code: 'return 1', description: '   ' } as never)).toMatchObject({ title: 'Run code' })
+    expect(runCode.presentCall?.({ code: 'return 1', description: 'Check status' } as never)).toMatchObject({ title: 'Check status' })
+
+    const batch = await h.runBatch(agent, [
+      { name: 'run_code', args: { code: 'return (await tools.read({ input: "ok" })).input' } },
+      { name: 'run_code', args: { description: '   ', code: 'return 42' } },
+    ])
+    expect(batch.results[0]!.result).toMatchObject({ isError: false, value: { result: 'ok' } })
+    expect(batch.results[1]!.result).toMatchObject({ isError: false, value: { result: 42 } })
+  })
+
+  it('compacts stock bash wire schema and compact SDK signatures for dual bash/pwsh/apply_patch', async () => {
+    const h = await setupHybrid({ enableInspect: true, compactSdk: true, dualTools: ['grep', 'bash', 'apply_patch'] })
+    const tools = h.preset.ctx.get('tools')!
+    const stockBash = defineTool({
+      name: 'bash',
+      description: 'Execute a bash command (`bash -c`) and return its stdout/stderr. Long boilerplate.',
+      parameters: {
+        description: { type: 'string', description: 'Long UI summary description with many examples.' },
+        command: { type: 'string', required: true, description: 'The bash command to execute.' },
+        run_in_background: { type: 'boolean', description: 'Long bg desc.' },
+        sandbox_permissions: { type: 'string', enum: ['workspace-write', 'danger-full-access'], description: 'Long sandbox desc.' },
+        justification: { type: 'string', description: 'Long justification desc.' },
+      },
+      output: { schema: { type: 'object', additionalProperties: false, properties: { stdout: { type: 'string' } } }, render: () => [] },
+      execute: async args => ({ stdout: `ran:${args.command}` }),
+    })
+    const stockPatch = defineTool({
+      name: 'apply_patch',
+      description: 'Edits files using Codex patch syntax with Begin/End Patch markers.',
+      parameters: { input: { type: 'string', required: true, description: 'The complete patch text.' } },
+      output: { schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean' } } }, render: () => [] },
+      execute: async args => ({ ok: args.input.length > 0 }),
+    })
+    tools.register(stockBash)
+    tools.register(stockPatch)
+
+    const agent = await h.spawnAgent()
+    const b1 = agent.ctx.get('tools')!.get('bash', agent)!
+    const b2 = agent.ctx.get('tools')!.getAll(agent).find(t => t.name === 'bash')!
+    expect(b1).toBe(b2)
+    expect(b1.origin).toBe(stockBash)
+    expect(b1.description).toContain('Run `bash -c` in a fresh shell')
+    expect(b1.description).toContain('${VAR:?}')
+    const bp = b1.parameters as { properties: { description: { description: string }; command: { description: string } } }
+    expect(bp.properties.description.description).toBe('5-10 word UI summary.')
+    expect(bp.properties.command.description).toBe('Bash command.')
+
+    const step = ToolStep.capture(h.ctx.tools, agent)
+    const assembled = await h.ctx.systemPrompt.assemble({ scope: agent, agent, toolStep: step })
+    const hybridText = assembled.sections.find(section => section.name === 'tools:hybrid')?.text ?? ''
+    expect(hybridText).toContain('Dual tools (`apply_patch`, `bash`) work both directly and in `run_code`.')
+    const sdkText = assembled.sections.find(section => section.name === 'tools:sdk')?.text ?? ''
+    expect(sdkText).toContain('bash(args: {command:string,description?:string,justification?:string,run_in_background?:boolean,sandbox_permissions?:"workspace-write" | "danger-full-access"})')
+    expect(sdkText).toContain('apply_patch(args: {input:string})')
+    expect(sdkText).toContain('Codex patch (`*** Begin Patch`')
+
+    const batch = await h.runBatch(agent, [{
+      name: 'run_code',
+      args: {
+        code: [
+          'const patched = await tools.apply_patch({ input: "*** Begin Patch\\n*** End Patch" });',
+          'const out = await tools.bash({ command: "pytest" });',
+          'return { patched, out };',
+        ].join('\n'),
+      },
+    }])
+    expect(batch.results[0]!.result).toMatchObject({
+      isError: false,
+      value: { result: { patched: { ok: true }, out: { stdout: 'ran:pytest' } } },
+    })
+  })
+
+  it('strips canonical escalation fields from confined SDK tools, propagates run_code escalation, and configures scoped-repl discardCompletion', async () => {
+    const h = await setupHybrid({ enableInspect: true, compactSdk: true, dualTools: ['grep', 'bash'] })
+    const runtime = h.ctx.get('ptcRuntime') as unknown as {
+      programFormat?: string
+      sandboxMode?: string
+      resolve: (req: PtcRunRequest) => PtcRunSpec
+      run: (spec: PtcRunSpec) => Promise<PtcRunResult>
+    }
+    runtime.programFormat = 'scoped-repl'
+    runtime.sandboxMode = 'workspace-write'
+    const resolvedRequests: PtcRunRequest[] = []
+    const origResolve = runtime.resolve.bind(runtime)
+    runtime.resolve = (req: PtcRunRequest) => {
+      resolvedRequests.push(req)
+      return origResolve(req)
+    }
+    const origRun = runtime.run.bind(runtime)
+    runtime.run = async (spec: PtcRunSpec) => {
+      const res = await origRun(spec)
+      return { ...res, outputTruncated: true }
+    }
+
+    const registeredModes: Array<{ token: symbol; mode: string; released: boolean }> = []
+    h.ctx.provide('sandboxPolicy', {
+      resolve: () => ({ mode: 'workspace-write', workspaceRoot: '/workspace' }),
+      registerExecutionMode: (token: symbol, mode: string) => {
+        const entry = { token, mode, released: false }
+        registeredModes.push(entry)
+        return () => { entry.released = true }
+      },
+    } as never)
+    h.ctx.provide('approval', {
+      request: async () => 'allowed-once',
+    } as never)
+
+    const tools = h.preset.ctx.get('tools')!
+    tools.register(defineTool({
+      name: 'bash',
+      description: 'Execute a bash command (`bash -c`) and return its stdout/stderr.',
+      parameters: {
+        command: { type: 'string', required: true },
+        description: { type: 'string', required: true },
+        ...ESCALATION_SCHEMA_FIELDS.command,
+      },
+      output: { schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean' } } }, render: () => [] },
+      execute: async () => ({ ok: true }),
+    }))
+    tools.register(defineTool({
+      name: 'write',
+      description: 'Create or fully replace a UTF-8 text file.',
+      parameters: {
+        file_path: { type: 'string', required: true },
+        content: { type: 'string', required: true },
+        ...ESCALATION_SCHEMA_FIELDS.write,
+      },
+      output: { schema: { type: 'object', additionalProperties: false, properties: { path: { type: 'string' } } }, render: () => [] },
+      execute: async () => ({ path: 'a.txt' }),
+    }))
+
+    const agent = await h.spawnAgent()
+    const step = ToolStep.capture(h.ctx.tools, agent)
+    const assembled = await h.ctx.systemPrompt.assemble({ scope: agent, agent, toolStep: step })
+    const sdkText = assembled.sections.find(section => section.name === 'tools:sdk')?.text ?? ''
+    expect(sdkText).toContain('Emit via `inspect(...values)`')
+    expect(sdkText).toContain('bash(args: {command:string,description:string})')
+    expect(sdkText).toContain('write(args: {file_path:string,content:string})')
+    expect(sdkText).not.toContain('sandbox_permissions')
+    expect(sdkText).not.toContain('justification')
+
+    const batch = await h.runBatch(agent, [{
+      name: 'run_code',
+      args: {
+        code: 'await tools.bash({ command: "echo ok", description: "Echo ok" })',
+        sandbox_permissions: 'danger-full-access',
+        justification: 'Need host access for test.',
+      },
+    }])
+    expect(batch.results[0]!.result.isError).toBe(false)
+    expect(resolvedRequests.at(-1)?.discardCompletion).toBe(true)
+    expect(registeredModes).toHaveLength(1)
+    expect(registeredModes[0]!.mode).toBe('danger-full-access')
+    expect(registeredModes[0]!.released).toBe(true)
+    const renderedText = batch.results[0]!.result.content.map(c => c.type === 'text' ? c.text : '').join('\n')
+    expect(renderedText).toContain('Output was truncated')
   })
 })

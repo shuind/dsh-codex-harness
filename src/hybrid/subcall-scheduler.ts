@@ -1,5 +1,6 @@
 /** Concurrent/exclusive nested subcall queue and `run_code` execution runtime for hybrid mode. */
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
@@ -8,7 +9,7 @@ import { createUserMessage, HarnessError, resolveImageAttachmentAccess, ToolCall
 import type { ContentBlock, ToolSchema } from '@deepseek-ai/dsh-llm'
 import { PtcImage, PtcInspectableValue } from '@deepseek-ai/dsh-ptc-runtime'
 import type { PtcBindingFunction, PtcJsonValue, PtcOutput, PtcProgramFormat, PtcRunResult, PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
-import { approveEscalation, validateEscalationArgs } from '@deepseek-ai/dsh-sandbox'
+import { approveEscalation, ESCALATION_SCHEMA_FIELDS, validateEscalationArgs } from '@deepseek-ai/dsh-sandbox'
 import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { ScopeKey, Scoped } from '@deepseek-ai/dsh-scope'
@@ -70,6 +71,7 @@ export type SupportedPtcRuntime = PtcRuntime & { readonly language: PtcSdkLangua
 export interface RunCodeOutput {
   logs: string[]
   result?: PtcJsonValue
+  outputTruncated?: boolean
   sandbox?: {
     mode: SandboxMode
     denied: boolean
@@ -79,7 +81,7 @@ export interface RunCodeOutput {
 
 export interface RunCodeArgs {
   code: string
-  description: string
+  description?: string
   timeoutMs?: number
   sandbox_permissions?: string
   justification?: string
@@ -108,25 +110,72 @@ export function resolveProgramFormat(runtime: PtcRuntime): PtcProgramFormat {
 }
 
 const STOCK_TS_REPL_INSTRUCTIONS_SHA256 = '82e306eee53602fd2e4c189ce63d700490c23e7605ce52fc92f6f9fb1b554856'
+const STOCK_TS_REPL_NO_NODE_SHA256 = '9462637c60959fc41046afba8e672317efce62f2b50d2a9431efb246ebc0e81c'
+const COMPACT_TS_REPL_BASE =
+  'TS REPL (erasable syntax; no enum/namespace; top-level decls & await OK; no top-level return). '
+  + 'Emit via inspect(...values), not console. Write files as quoted line arrays joined with "\\n" (no huge template literals); String.raw only for short regex/backslashes. '
+  + 'Strict mode (globalThis for globals); no eval/Function/require/module. '
+const COMPACT_TS_REPL_TAIL =
+  ' Top-level vars persist by value across calls (shared objects; reuse or re-declare, not both; no block var); restart/sandbox change/crash clears state (escalations discard env). '
+  + 'Await tools, cleanup, and child processes before end.'
 const COMPACT_TS_REPL_INSTRUCTIONS =
-  'TS REPL (erasable syntax; no enum/namespace; advisory types). Top-level decls & await OK; no top-level return. '
-  + 'Output via inspect(...values), not console. Write file contents as a quoted line array joined with "\\n" (not huge template literals); String.raw only for short regex/backslashes. '
-  + 'Strict mode (use globalThis for globals); no eval/Function/require/module (use await import; relative imports resolve from first cwd, fs/process.cwd() follow current). '
-  + 'Top-level bindings copy by value across calls (objects stay shared); reuse or re-declare, not both; no var in blocks; closures keep captured bindings; failed decl keeps prior value. '
-  + 'fs follows launch sandbox; process.env starts empty. Restart/sandbox change/crash clears state (history will not restore; prior effects stay); escalations use a fresh discarded env. '
-  + 'Await tools, cleanup, and child processes before end (unfinished reject; post-end output discarded).'
+  COMPACT_TS_REPL_BASE
+  + 'Use await import(...); fs follows sandbox; process.env starts empty.'
+  + COMPACT_TS_REPL_TAIL
+const COMPACT_TS_REPL_NO_NODE_INSTRUCTIONS =
+  COMPACT_TS_REPL_BASE
+  + 'Module loading, WebAssembly, network/fetch, and Node APIs are unavailable.'
+  + COMPACT_TS_REPL_TAIL
 
 function compactExecutionInstructions(instructions: string | undefined): string {
   if (!instructions) return ''
   const digest = createHash('sha256').update(instructions).digest('hex')
-  return digest === STOCK_TS_REPL_INSTRUCTIONS_SHA256 ? COMPACT_TS_REPL_INSTRUCTIONS : instructions
+  if (digest === STOCK_TS_REPL_INSTRUCTIONS_SHA256) return COMPACT_TS_REPL_INSTRUCTIONS
+  if (digest === STOCK_TS_REPL_NO_NODE_SHA256) return COMPACT_TS_REPL_NO_NODE_INSTRUCTIONS
+  return instructions
+}
+
+/**
+ * Strip canonical per-call sandbox escalation parameters from an inner PTC tool schema
+ * when the active PTC runtime confines execution (matching DSH 0.4.0 native PTC).
+ */
+export function omitSandboxParameters(parameters: ToolSchema['parameters']): ToolSchema['parameters'] {
+  if (typeof parameters !== 'object' || parameters === null || Array.isArray(parameters)) return parameters
+  const record = parameters as Record<string, unknown>
+  const properties = record.properties
+  if (record.type !== 'object' || typeof properties !== 'object' || properties === null || Array.isArray(properties)) {
+    return parameters
+  }
+  const propRecord = properties as Record<string, unknown>
+  const matchesCanonical = Object.values(ESCALATION_SCHEMA_FIELDS).some(expected =>
+    isDeepStrictEqual(propRecord.sandbox_permissions, expected.sandbox_permissions)
+    && isDeepStrictEqual(propRecord.justification, expected.justification),
+  )
+  if (!matchesCanonical) return parameters
+  const nextProperties = { ...propRecord }
+  delete nextProperties.sandbox_permissions
+  delete nextProperties.justification
+  const nextRequired = Array.isArray(record.required)
+    ? (record.required as unknown[]).filter(name => name !== 'sandbox_permissions' && name !== 'justification')
+    : undefined
+  const next: Record<string, unknown> = { ...record, properties: nextProperties }
+  if (nextRequired !== undefined && nextRequired.length > 0) next.required = nextRequired
+  else delete next.required
+  return next as ToolSchema['parameters']
+}
+
+/** Project one tool definition for hybrid `run_code` SDK/dispatch, omitting escalation fields when confined. */
+export function projectBindingSchema(definition: ToolDefinition, detach: boolean, confine: boolean): ToolSchema {
+  const schema = projectToolSchema(definition, detach)
+  if (!confine) return schema
+  return { ...schema, parameters: omitSandboxParameters(schema.parameters) }
 }
 
 export function escalationGuidance(mode: PtcRuntime['sandboxMode'], compact = false): string {
   if (mode === undefined) return ''
   return compact
-    ? ' Escalation approves the whole program once after denial; nested tools keep their policies; inspect prior effects before retrying.'
-    : ' A sandbox escalation approves this complete program for one execution only. Nested tools retain their own policies and approvals. Request wider access only after evidence of a denial. Earlier effects may already have completed: inspect them before explicitly retrying.'
+    ? ' Escalation approves this program and its nested calls once after denial; inspect prior effects before retrying.'
+    : ' A sandbox escalation approves this complete program and its nested tool calls for one execution only. Request wider access only after evidence of a denial. Earlier effects may already have completed: inspect them before explicitly retrying.'
 }
 
 export function resolveRunCodeDescription(runtime: SupportedPtcRuntime, compact = false): string {
@@ -136,7 +185,7 @@ export function resolveRunCodeDescription(runtime: SupportedPtcRuntime, compact 
       ? ' (async TS function body; top-level await/return OK)'
       : ''
     const extra = compactExecutionInstructions(runtime.executionInstructions)
-    return `Run a ${langLabel} program${formatNote} against \`tools:sdk\` via \`await tools.name(args)\`. Keep wire tools outside; images attach after run; starts in session cwd.`
+    return `Run a ${langLabel} program${formatNote} against \`tools:sdk\` via \`await tools.name(args)\` (not raw shell). Only \`tools:sdk\` methods exist on \`tools\`; images attach after run; starts in session cwd.`
       + (extra ? ` ${extra}` : '')
       + escalationGuidance(runtime.sandboxMode, true)
   }
@@ -144,8 +193,8 @@ export function resolveRunCodeDescription(runtime: SupportedPtcRuntime, compact 
     ? 'the BODY of an async TypeScript function (erasable syntax only; top-level `await` and `return` work)'
     : `the ${langLabel} program to execute`
   const extra = runtime.executionInstructions ? ` ${runtime.executionInstructions}` : ''
-  return `Execute a ${langLabel} program against the SDK tools declared in \`tools:sdk\`. Takes \`code\` (${formatNote}) and \`description\`. `
-    + 'Call SDK tools via `await tools.name(args)`. Direct wire tools stay outside `run_code`. Image-bearing subtool results are attached after the run.'
+  return `Execute a ${langLabel} program against the SDK tools declared in \`tools:sdk\`. Takes \`code\` (${formatNote}) and optional \`description\`. `
+    + 'Call SDK tools via `await tools.name(args)`. Only tools listed in `tools:sdk` are bound on `tools`; wire-only tools stay outside `run_code`. Image-bearing subtool results are attached after the run.'
     + extra
     + ' Each program starts in the Session current directory.'
     + escalationGuidance(runtime.sandboxMode)
@@ -158,10 +207,13 @@ async function resolveWorkingDirectory(ctx: Context, exec: ToolRunContext): Prom
   return directories.ensure(exec.agent, exec.signal)
 }
 
-export function resolveSandboxPolicy(ctx: Context, exec: ToolRunContext): SandboxExecutionPolicy {
+export function resolveSandboxPolicy(ctx: Context, exec: ToolRunContext, includeParent = false): SandboxExecutionPolicy {
   const policy = exec.agent?.ctx.get('sandboxPolicy') ?? ctx.get('sandboxPolicy')
   if (policy === undefined) throw new Error('codex-hybrid: confined PTC runtime requires sandboxPolicy')
-  return policy.resolve(exec.agent === undefined ? {} : { session: exec.agent.session })
+  const request: { session?: Agent['session']; parent?: symbol } = {}
+  if (exec.agent !== undefined) request.session = exec.agent.session
+  if (includeParent && exec.parent !== undefined) request.parent = exec.parent.token
+  return policy.resolve(request)
 }
 
 export interface HybridDispatchHost {
@@ -262,7 +314,8 @@ export function createHybridDispatch(
       const tool = host.getTool(name, exec.agent)
       return tool === undefined ? [] : [tool]
     })
-  const schemas = definitions.map(tool => projectToolSchema(tool, true))
+  const confine = wrapProgramValues && ctx.get('ptcRuntime')?.sandboxMode !== undefined
+  const schemas = definitions.map(tool => projectBindingSchema(tool, true, confine))
   const runController = new AbortController()
   const onOuterAbort = (): void => { runController.abort(callSignal.reason) }
   callSignal.addEventListener('abort', onOuterAbort, { once: true })
@@ -507,8 +560,8 @@ export function createHybridDispatch(
     if (outcome.isError) {
       if (wrapProgramValues && schema.name === 'grep' && /regex parse error/i.test(outcome.message)) {
         const hint = host.isDirect('grep')
-          ? 'Hint: JS string literals strip single backslashes; use String.raw`...`, \\\\, or direct `grep`.'
-          : 'Hint: JS string literals strip single backslashes; use String.raw`...` or \\\\.'
+          ? 'Hint: JS string literals strip single backslashes; use /.../.source, String.raw`...`, \\\\, or direct `grep`.'
+          : 'Hint: JS string literals strip single backslashes; use /.../.source, String.raw`...`, or \\\\.'
         throw new Error(`${outcome.message}\n${hint}`)
       }
       throw new Error(outcome.message)
@@ -598,21 +651,27 @@ export async function executeHybridRunCode(
   if (rawArgs.timeoutMs !== undefined && (!Number.isFinite(rawArgs.timeoutMs) || rawArgs.timeoutMs <= 0)) {
     throw new Error('invalid timeoutMs: expected a positive finite number')
   }
-  const standingPolicy = runtime.sandboxMode === undefined ? undefined : resolveSandboxPolicy(ctx, exec)
-  let policy = standingPolicy
+  const standingPolicy = runtime.sandboxMode === undefined ? undefined : resolveSandboxPolicy(ctx, exec, false)
+  let policy = runtime.sandboxMode === undefined ? undefined : resolveSandboxPolicy(ctx, exec, true)
   if (rawArgs.sandbox_permissions !== undefined && rawArgs.justification !== undefined) {
-    if (standingPolicy === undefined) throw new Error('sandbox_permissions is not available for this PTC runtime')
+    if (policy === undefined) throw new Error('sandbox_permissions is not available for this PTC runtime')
     const approver = exec.agent?.ctx.get('approval') ?? ctx.get('approval')
     const approvedMode = await approveEscalation({
       requestedMode: rawArgs.sandbox_permissions,
       justification: rawArgs.justification,
-      effectiveMode: standingPolicy.mode,
+      effectiveMode: policy.mode,
       subject: 'program',
     }, { approver, agent: exec.agent, callId: exec.callId, toolName: RUN_CODE_NAME, signal: callSignal })
-    policy = { ...standingPolicy, mode: approvedMode }
+    policy = { ...policy, mode: approvedMode }
   }
+  const escalatedMode = policy !== undefined && policy.mode !== standingPolicy?.mode ? policy.mode : undefined
+  const sandboxPolicyService = exec.agent?.ctx.get('sandboxPolicy') ?? ctx.get('sandboxPolicy')
+  const releaseExecutionMode = escalatedMode !== undefined && typeof sandboxPolicyService?.registerExecutionMode === 'function'
+    ? sandboxPolicyService.registerExecutionMode(exec.token, escalatedMode)
+    : undefined
   const cwd = await resolveWorkingDirectory(ctx, { ...exec, signal: callSignal })
   const dispatch = createHybridDispatch(host, exec, callSignal, undefined, { wrapProgramValues: true })
+  const format = resolveProgramFormat(runtime)
   let result: PtcRunResult
   try {
     if (exec.agent !== undefined && typeof runtime.release === 'function') {
@@ -630,7 +689,8 @@ export async function executeHybridRunCode(
     }
     const spec = runtime.resolve({
       program: rawArgs.code,
-      ...(exec.agent === undefined || policy?.mode !== standingPolicy?.mode ? {} : { stateOwner: exec.agent }),
+      ...(format === 'function-body' ? {} : { discardCompletion: true }),
+      ...(exec.agent === undefined || escalatedMode !== undefined ? {} : { stateOwner: exec.agent }),
       bindings: [{ global: 'tools', functions: dispatch.functions, errorClass: { name: 'ToolCallError', memberNameProperty: 'toolName' } }],
       signal: dispatch.signal,
       ...(cwd === undefined ? {} : { cwd }),
@@ -640,7 +700,11 @@ export async function executeHybridRunCode(
     dispatch.setBudget(spec.timeoutMs)
     result = await runtime.run(spec)
   } finally {
-    await dispatch.close()
+    try {
+      await dispatch.close()
+    } finally {
+      releaseExecutionMode?.()
+    }
   }
 
   const outputEntries: readonly PtcOutput[] = Array.isArray(result.output) ? result.output : []
@@ -659,8 +723,9 @@ export async function executeHybridRunCode(
 
   if (result.error) {
     const limitError = dispatch.signal.reason instanceof ToolCallLimitExceededError ? dispatch.signal.reason : undefined
+    const truncation = result.outputTruncated ? '\nOutput was truncated.' : ''
     if (result.error.kind === 'abort' && exec.signal.aborted && limitError === undefined) {
-      const message = runtime.retainsState ? `tool call aborted: ${result.error.message}` : 'tool call aborted'
+      const message = (runtime.retainsState ? `tool call aborted: ${result.error.message}` : 'tool call aborted') + truncation
       const error = new HarnessError(message, TOOL_ABORTED)
       error.name = 'AbortError'
       throw error
@@ -671,12 +736,13 @@ export async function executeHybridRunCode(
     const failureText = limitError === undefined || limitError.message === result.error.message
       ? result.error.message
       : `${limitError.message}\n${result.error.message}`
-    const notice = sandboxText + (result.sandbox?.denied ? escalationGuidance(runtime.sandboxMode) : '')
+    const notice = sandboxText + (result.sandbox?.denied ? escalationGuidance(runtime.sandboxMode) : '') + truncation
     const message = `code run failed (${result.error.kind}): ${failureText}${logsText}`
     throw new CodeRunFailedError(boundProgramText(message, host.outputLimit ? Math.max(1, host.outputLimit - notice.length) : 0) + notice)
   }
   return {
     logs,
+    ...(result.outputTruncated ? { outputTruncated: true } : {}),
     ...(result.sandbox === undefined ? {} : { sandbox: result.sandbox }),
     ...(result.value === undefined ? {} : { result: result.value }),
   }

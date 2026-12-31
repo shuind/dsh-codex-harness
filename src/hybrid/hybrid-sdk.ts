@@ -187,14 +187,47 @@ function renderPythonSdk(sorted: readonly HybridToolSdkSchema[], programFormat: 
   ].join('\n')
 }
 
+const STOCK_SHELL_SDK_KEYS = new Set([
+  'command', 'description', 'justification', 'run_in_background', 'sandbox_permissions', 'timeoutMs', 'workdir',
+])
+
 // Only shorten recognized DSH signatures. Extra parameters (especially
 // permission controls) or unfamiliar descriptions keep the original docs.
 function compactHint(schema: HybridToolSdkSchema): string | undefined {
   const props = (schema.parameters as JsonSchemaNode)?.properties
   if (!props) return undefined
-  const signature = `${schema.name}(${Object.keys(props).sort().join(',')})`
+  const keys = Object.keys(props).sort()
+  const signature = `${schema.name}(${keys.join(',')})`
   const hint = (prefix: string, summary: string) => schema.description.startsWith(prefix) ? summary : undefined
+  if (
+    (schema.name === 'bash' || schema.name === 'pwsh')
+    && Object.hasOwn(props, 'command')
+    && keys.every(key => STOCK_SHELL_SDK_KEYS.has(key))
+  ) {
+    const hasSandbox = Object.hasOwn(props, 'sandbox_permissions') || Object.hasOwn(props, 'justification')
+    if (hasSandbox && (props.sandbox_permissions?.type !== 'string' || props.justification?.type !== 'string')) {
+      return undefined
+    }
+    const bgNote = Object.hasOwn(props, 'run_in_background') ? ' Background wakes on finish.' : ''
+    const sandboxNote = hasSandbox ? ' Escalate sandbox_permissions + justification only after [sandbox: ...] denial.' : ''
+    if (schema.name === 'bash') {
+      return hint(
+        'Execute a bash command (`bash -c`)',
+        `Fresh \`bash -c\`; use \`workdir\` (not \`cd\`), tail-truncated.${bgNote}${sandboxNote}`,
+      )
+    }
+    const constrained = schema.description.includes('ConstrainedLanguage') ? ' Read-only uses ConstrainedLanguage; no named pipes in confined modes.' : ''
+    return hint(
+      'Execute a PowerShell command (`pwsh -Command`)',
+      `Fresh \`pwsh -Command\`; use \`workdir\` (not \`cd\`), tail-truncated.${constrained}${bgNote}${sandboxNote}`,
+    )
+  }
   switch (signature) {
+    case 'apply_patch(input)':
+      return hint(
+        'Edits files using Codex patch syntax',
+        'Codex patch (`*** Begin Patch` ... `*** End Patch`); repeat leading `+`/`-`/space.',
+      )
     case 'read(file_path,limit,offset)': {
       const description = props.limit?.description ?? ''
       const cap = READ_DEFAULT_LIMIT_PATTERN.exec(description)?.[1]
@@ -204,7 +237,7 @@ function compactHint(schema: HybridToolSdkSchema): string | undefined {
     case 'glob(path,pattern)':
       return hint('Find files, not directories', 'Files, including hidden/ignored. Basename matches at any depth.')
     case 'grep(include,path,pattern)':
-      return hint('Search file contents with a ripgrep', 'ripgrep regex; include accepts one non-negated glob.')
+      return hint('Search file contents with a ripgrep', 'ripgrep regex: /foo\\(/.source or String.raw`...`; include: one positive glob.')
     case 'write(content,file_path)':
       return hint('Create or fully replace a UTF-8 text file', 'Full UTF-8 file. Pass file_path before content.')
     case 'write(content,file_path,justification,sandbox_permissions)':
@@ -297,8 +330,10 @@ function renderCompactSdk(sorted: readonly HybridToolSdkSchema[], format: PtcPro
   ].join('\n')
   return [
     '## Hybrid SDK (`run_code`)',
-    'Pass JSON objects (`{}` for no args). Batch independent reads with `Promise.all`. Failures throw ToolCallError (toolName, message).',
-    format === 'function-body' ? 'Return or log only needed output.' : 'Only emitted output enters the conversation.',
+    'Call inside `run_code` via `await tools.<name>(args)` (`{}` if empty). Batch reads with `Promise.all`. Failures throw ToolCallError (toolName, message).',
+    format === 'function-body'
+      ? 'Return or log only needed output.'
+      : 'Emit via `inspect(...values)` (`inspect(await tools.x(...))` prints formatted text).',
     '```ts',
     ...(declarations.includes('JsonValue') ? [JSON_TYPE] : []),
     declarations,

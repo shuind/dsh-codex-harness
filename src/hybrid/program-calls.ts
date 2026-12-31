@@ -113,8 +113,13 @@ export function renderRunCodeText(logs: string[], result: PtcJsonValue | undefin
   return `${boundProgramText(log, logBudget)}\n${boundProgramText(value, available - logBudget)}`
 }
 
+interface ActivePolicy {
+  mode?: SandboxMode
+  workspaceRoot?: string
+}
+
 interface ActiveCall {
-  mode: SandboxMode | undefined
+  policy: ActivePolicy | undefined
   controller: AbortController
   signal: AbortSignal
   done: Promise<void>
@@ -133,10 +138,15 @@ export class HybridProgramCalls {
   constructor(ctx: Context) {
     if (typeof (ctx as Partial<Context>).on === 'function') {
       ctx.on('session/event', (session, event) => {
-        if (event.type !== 'sandbox/mode') return
+        if (event.type !== 'sandbox/mode' && event.type !== 'workspace-root/change') return
         for (const call of this.calls.get(session.id) ?? []) {
-          if (call.mode !== undefined && call.mode !== event.data.mode) {
-            call.controller.abort(new Error('sandbox mode changed'))
+          if (call.policy === undefined) continue
+          if (event.type === 'sandbox/mode') {
+            if (call.policy.mode !== undefined && call.policy.mode !== event.data.mode) {
+              call.controller.abort(new Error('sandbox mode changed'))
+            }
+          } else if (call.policy.workspaceRoot !== undefined && call.policy.workspaceRoot !== event.data.cwd) {
+            call.controller.abort(new Error(`workspace root changed to ${JSON.stringify(event.data.cwd)}`))
           }
         }
       }, { global: true })
@@ -157,7 +167,7 @@ export class HybridProgramCalls {
   async run<T>(
     sessionId: SessionId,
     signal: AbortSignal,
-    mode: () => SandboxMode | undefined,
+    policy: () => ActivePolicy | SandboxMode | undefined,
     fn: (callSignal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     for (;;) {
@@ -179,7 +189,9 @@ export class HybridProgramCalls {
     const controller = new AbortController()
     const done = Promise.withResolvers<undefined>()
     const callSignal = AbortSignal.any([signal, controller.signal])
-    const call: ActiveCall = { mode: mode(), controller, signal: callSignal, done: done.promise }
+    const resolved = policy()
+    const activePolicy: ActivePolicy | undefined = typeof resolved === 'string' ? { mode: resolved } : resolved
+    const call: ActiveCall = { policy: activePolicy, controller, signal: callSignal, done: done.promise }
     let sessionCalls = this.calls.get(sessionId)
     if (sessionCalls === undefined) {
       sessionCalls = new Set()

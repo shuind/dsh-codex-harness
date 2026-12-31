@@ -8,7 +8,7 @@ import { ESCALATION_TARGETS } from '@deepseek-ai/dsh-sandbox'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import type { ScopeKey } from '@deepseek-ai/dsh-scope'
 import type {} from '@deepseek-ai/dsh-system-prompt'
-import { defineTool, parameterSchemaSpecToJsonSchema, projectToolSchema, RUN_CODE_NAME, ToolNotFoundError } from '@deepseek-ai/dsh-tools'
+import { defineTool, parameterSchemaSpecToJsonSchema, RUN_CODE_NAME, ToolNotFoundError } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition, ToolRegistry, ToolStep } from '@deepseek-ai/dsh-tools'
 import { ToolEntries, ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import {
@@ -23,6 +23,7 @@ import { CodeResetFailedError, HybridProgramCalls, renderRunCodeText, toolErrorM
 import {
   escalationGuidance,
   executeHybridRunCode,
+  projectBindingSchema,
   requirePtcRuntime,
   resolveProgramFormat,
   resolveRunCodeDescription,
@@ -128,7 +129,8 @@ function unwrapRuntime(runtime: PtcRuntime): PtcRuntime {
 }
 
 const STOCK_PWSH_DESC_PREFIX = 'Execute a PowerShell command (`pwsh -Command`)'
-const STOCK_PWSH_ALLOWED_KEYS = new Set([
+const STOCK_BASH_DESC_PREFIX = 'Execute a bash command (`bash -c`)'
+const STOCK_SHELL_ALLOWED_KEYS = new Set([
   'command', 'description', 'justification', 'run_in_background', 'sandbox_permissions', 'timeoutMs', 'workdir',
 ])
 const COMPACT_PWSH_PARAM_DOCS: Readonly<Record<string, string>> = {
@@ -140,6 +142,28 @@ const COMPACT_PWSH_PARAM_DOCS: Readonly<Record<string, string>> = {
   sandbox_permissions: 'Narrowest wider mode to retry denied command once; asks approval.',
   justification: 'One sentence in user language; required with sandbox_permissions.',
 }
+const COMPACT_BASH_PARAM_DOCS: Readonly<Record<string, string>> = {
+  ...COMPACT_PWSH_PARAM_DOCS,
+  command: 'Bash command.',
+}
+
+function cloneCompactShellTool(
+  definition: ToolDefinition,
+  compactDescription: string,
+  paramDocs: Readonly<Record<string, string>>,
+): ToolDefinition {
+  const rawParams = definition.parameters as { properties: Record<string, Record<string, unknown>> }
+  const nextProps: Record<string, Record<string, unknown>> = {}
+  for (const [key, schema] of Object.entries(rawParams.properties)) {
+    nextProps[key] = { ...schema, description: paramDocs[key] ?? schema.description }
+  }
+  const nextParams = { ...rawParams, properties: nextProps }
+  const descriptors = Object.getOwnPropertyDescriptors(definition) as PropertyDescriptorMap
+  descriptors.description = { value: compactDescription, enumerable: true, configurable: true }
+  descriptors.parameters = { value: nextParams, enumerable: true, configurable: true }
+  descriptors.origin = { value: definition.origin ?? definition, enumerable: true, configurable: true }
+  return Object.defineProperties(Object.create(Object.getPrototypeOf(definition)) as object, descriptors) as ToolDefinition
+}
 
 function buildCompactPwshTool(definition: ToolDefinition): ToolDefinition | undefined {
   if (definition.name !== 'pwsh' || !definition.description.startsWith(STOCK_PWSH_DESC_PREFIX)) return undefined
@@ -147,7 +171,7 @@ function buildCompactPwshTool(definition: ToolDefinition): ToolDefinition | unde
   const props = rawParams?.properties
   if (!props || !Object.hasOwn(props, 'command') || !Object.hasOwn(props, 'description')) return undefined
   for (const key of Object.keys(props)) {
-    if (!STOCK_PWSH_ALLOWED_KEYS.has(key)) return undefined
+    if (!STOCK_SHELL_ALLOWED_KEYS.has(key)) return undefined
   }
   const hasWinSandbox = definition.description.includes('ConstrainedLanguage')
   const compactDescription =
@@ -158,16 +182,23 @@ function buildCompactPwshTool(definition: ToolDefinition): ToolDefinition | unde
     + (hasWinSandbox
       ? ' Windows sandbox: read-only uses ConstrainedLanguage (core types/cmdlets only); workspace-write uses FullLanguage. No named pipes in confined modes (child piped stdio gives EPERM; use inherit/ignore or PS pipelines); escalate exact command once or restructure.'
       : '')
-  const nextProps: Record<string, Record<string, unknown>> = {}
-  for (const [key, schema] of Object.entries(props)) {
-    nextProps[key] = { ...schema, description: COMPACT_PWSH_PARAM_DOCS[key] ?? schema.description }
+  return cloneCompactShellTool(definition, compactDescription, COMPACT_PWSH_PARAM_DOCS)
+}
+
+function buildCompactBashTool(definition: ToolDefinition): ToolDefinition | undefined {
+  if (definition.name !== 'bash' || !definition.description.startsWith(STOCK_BASH_DESC_PREFIX)) return undefined
+  const rawParams = definition.parameters as { properties?: Record<string, Record<string, unknown>> } | undefined
+  const props = rawParams?.properties
+  if (!props || !Object.hasOwn(props, 'command') || !Object.hasOwn(props, 'description')) return undefined
+  for (const key of Object.keys(props)) {
+    if (!STOCK_SHELL_ALLOWED_KEYS.has(key)) return undefined
   }
-  const nextParams = { ...rawParams, properties: nextProps }
-  const descriptors = Object.getOwnPropertyDescriptors(definition) as PropertyDescriptorMap
-  descriptors.description = { value: compactDescription, enumerable: true, configurable: true }
-  descriptors.parameters = { value: nextParams, enumerable: true, configurable: true }
-  descriptors.origin = { value: definition.origin ?? definition, enumerable: true, configurable: true }
-  return Object.defineProperties(Object.create(Object.getPrototypeOf(definition)) as object, descriptors) as ToolDefinition
+  const compactDescription =
+    'Run `bash -c` in a fresh shell; pass `workdir` (not `cd`), `description` before `command`. '
+    + '`$DSH_*` has harness facts. Tail-truncated (full path noted). '
+    + 'Verify resolved target path before delete/move and guard unset vars with `${VAR:?}`. '
+    + 'Blocked fs prints `[sandbox: file access denied under <mode> mode]`; do not work around.'
+  return cloneCompactShellTool(definition, compactDescription, COMPACT_BASH_PARAM_DOCS)
 }
 
 /** Asymmetric hybrid root registry: direct Codex tools on the wire + SDK batching via `run_code`. */
@@ -244,7 +275,7 @@ export class CodexHybridExecutor implements ToolRegistry {
     if (!this.config.compactSdk) return definition
     const cached = this.compactedDirect.get(definition)
     if (cached !== undefined) return cached
-    const compacted = buildCompactPwshTool(definition) ?? definition
+    const compacted = buildCompactPwshTool(definition) ?? buildCompactBashTool(definition) ?? definition
     this.compactedDirect.set(definition, compacted)
     return compacted
   }
@@ -345,13 +376,17 @@ export class CodexHybridExecutor implements ToolRegistry {
     const active = new Set(tools.map(tool => tool.name).filter(name => !this.hiddenTools.has(name)))
     const runtime = this.ctx.get('ptcRuntime')
     const emitVerb = runtime === undefined || resolveProgramFormat(runtime) === 'function-body' ? 'Return' : 'Emit'
+    const dual = [...this.dualTools].filter(name => active.has(name)).sort()
     const prefs = [
       this.config.enableInspect && active.has('inspect') && (active.has('read') || active.has('grep'))
-        && '`inspect` for excerpts, `run_code` for filtering',
+        && '`inspect` for excerpts, `run_code` for filtering/batching (`Promise.all`)',
       active.has('apply_patch') && this.isDirectTool('apply_patch') && '`apply_patch` for edits',
       active.has('write') && !this.isDirectTool('write') && `SDK \`write\` for new/full files (read first; ${emitVerb} just path/operation.)`,
     ].filter(Boolean)
-    return `Call wire tools directly; SDK-only methods in \`run_code\`.${prefs.length > 0 ? ` Prefer ${prefs.join(', ')}.` : ''}`
+    const dualNote = dual.length > 0
+      ? ` Dual tools (${dual.map(name => `\`${name}\``).join(', ')}) work both directly and in \`run_code\`.`
+      : ''
+    return `Call wire tools directly (or in parallel); SDK methods in \`run_code\`.${dualNote}${prefs.length > 0 ? ` Prefer ${prefs.join(', ')}.` : ''}`
   }
 
   isDirectTool(name: string): boolean {
@@ -369,10 +404,11 @@ export class CodexHybridExecutor implements ToolRegistry {
 
   renderSdk(tools: readonly ToolDefinition[]): string {
     const runtime = requirePtcRuntime(this.ctx)
+    const confine = runtime.sandboxMode !== undefined
     const sdkTools = tools.filter(definition => this.isSdkTool(definition.name))
     return renderHybridToolsSdk(
       sdkTools.map(definition => ({
-        ...projectToolSchema(definition, false),
+        ...projectBindingSchema(definition, false, confine),
         output: definition.output.schema,
       })),
       runtime.language,
@@ -415,7 +451,7 @@ export class CodexHybridExecutor implements ToolRegistry {
       description: 'Execute a program against SDK tools declared in `tools:sdk`.',
       parameters: {
         code: { type: 'string', required: true, description: 'The program to execute.' },
-        description: { type: 'string', required: true, description: RUN_CODE_DESCRIPTION_PARAM_DESCRIPTION },
+        description: { type: 'string', description: RUN_CODE_DESCRIPTION_PARAM_DESCRIPTION },
         ...RUN_CODE_CONTROLS,
       },
       output: {
@@ -425,6 +461,7 @@ export class CodexHybridExecutor implements ToolRegistry {
           properties: {
             logs: { type: 'array', required: true, items: { type: 'string' } },
             result: { type: 'json' },
+            outputTruncated: { type: 'boolean' },
             sandbox: {
               type: 'object',
               additionalProperties: false,
@@ -438,6 +475,9 @@ export class CodexHybridExecutor implements ToolRegistry {
         },
         render: (_args, value) => {
           const parts: string[] = []
+          if (value.outputTruncated) {
+            parts.push('Program completed. Output was truncated; read current state for missing information without repeating completed actions.')
+          }
           if (value.sandbox?.enforcement === 'partial') parts.push('File sandbox enforcement is partial on this host.')
           if (value.sandbox?.denied) {
             parts.push(`The ${value.sandbox.mode} file sandbox denied an operation.${escalationGuidance(ctx.get('ptcRuntime')?.sandboxMode)}`)
@@ -449,9 +489,6 @@ export class CodexHybridExecutor implements ToolRegistry {
         },
       },
       async execute(rawArgs: RunCodeArgs, exec): Promise<RunCodeOutput> {
-        if (rawArgs.description.trim().length === 0) {
-          throw new Error('invalid description: expected a non-empty string')
-        }
         const runtime = requirePtcRuntime(ctx)
         const run = (callSignal: AbortSignal) => executeHybridRunCode(runHost, rawArgs, exec, callSignal)
         return exec.agent === undefined || (runtime.sandboxMode === undefined && !runtime.retainsState)
@@ -459,13 +496,17 @@ export class CodexHybridExecutor implements ToolRegistry {
           : calls.run(
             exec.agent.session.id,
             exec.signal,
-            () => runtime.sandboxMode === undefined ? undefined : resolveSandboxPolicy(ctx, exec).mode,
+            () => {
+              if (runtime.sandboxMode === undefined) return undefined
+              const resolved = resolveSandboxPolicy(ctx, exec, false)
+              return { mode: resolved.mode, workspaceRoot: resolved.workspaceRoot }
+            },
             run,
           )
       },
       presentCall: args => ({
         card: 'generic',
-        title: args.description,
+        title: args.description?.trim() || 'Run code',
         kind: 'execute',
         rawInput: args.code,
       }),
@@ -493,7 +534,7 @@ export class CodexHybridExecutor implements ToolRegistry {
               : 'The TypeScript program to execute against `tools`.'
         return parameterSchemaSpecToJsonSchema({
           code: { type: 'string', required: true, description: codeDescription },
-          description: { type: 'string', required: true, description: compact ? '5-10 word UI summary.' : RUN_CODE_DESCRIPTION_PARAM_DESCRIPTION },
+          description: { type: 'string', description: compact ? '5-10 word UI summary.' : RUN_CODE_DESCRIPTION_PARAM_DESCRIPTION },
           ...(runtime.timeout === undefined ? {} : {
             timeoutMs: {
               ...RUN_CODE_CONTROLS.timeoutMs,

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.19 (2026-12-31)
+
+- 修复混合模式 `run_code` 在非 `function-body`（REPL）运行时下执行 `await Promise.all([...inspect(...)])` 返回 `[undefined, ...]` 时触发 `invalid-output: program completion must be lossless JSON` 的问题（改为设置 `discardCompletion: true`）。
+- 将 `run_code` 的 `description` 改为可选（界面默认回退为 `Run code`），避免漏传描述时触发参数校验报错。
+- 在混合模式 `tools.grep` 的紧凑 SDK 声明与 ripgrep 正则报错提示中补充 `/foo\(/.source` 与 `String.raw` 写法提示，降低 JS 字符串单反斜杠转义踩坑；同时支持 `bash`、`pwsh`、`apply_patch` 作为 SDK 工具时的 1 行紧凑声明（默认混合预设仍保持仅 `grep` 双栖）。
+- 精简直调 `bash` 工具 schema 描述与参数说明（体积缩减约 48%），对齐 `pwsh` 压缩策略。
+- 补齐 DSH `0.4.0-rc.2` 沙箱与运行态同步：`disableNodeApi: true` REPL 压缩说明哈希匹配、外层 `run_code` 提权模式同步至子调用策略、切换工作区根目录（`workspace-root/change`）时及时中止在途 `run_code`、受限沙箱下裁剪嵌套提权参数以及 `outputTruncated` 截断提示。
+
 ## 0.3.18 (2026-12-30)
 
 - 适配 DeepSeek Harness `0.4.0-rc.2`，保留 `0.4.0-rc.1` 支持。插件安装和更新提示使用相同的宿主版本范围。
